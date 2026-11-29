@@ -26,6 +26,7 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `.env.example` with the three required variables, for new developers.
 - Persisted moderation scheduler (`services/moderationScheduler.js`, started by `events/moderationScheduler.js` when the bot is ready). Once a minute it releases jails whose `liberacion` has passed and lifts temporary bans whose `expiresAt` has passed, so both survive restarts. Temporary bans are stored in the new `TempBan` collection (`models/tempBanSchema.js`). See C4.
 - A `process.on('unhandledRejection')` logger in `index.js`, so a failed Discord call that nobody awaited is logged instead of stopping the bot (H1).
+- `MONGO_DNS_SERVERS` (optional, comma-separated IPs) sets the DNS servers used for the MongoDB `mongodb+srv://` lookup, for networks whose router DNS refuses SRV queries. See `docs/configuration.md`.
 
 ### Changed
 
@@ -48,6 +49,7 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `/free` and automatic releases restore the roles before deleting the jail record, so a failed restore is retried instead of losing the saved roles. Saved roles that were deleted or that the bot cannot assign are skipped (C6).
 - The unban notice for expired temporary bans is posted to `LOG_CHANNEL_ID` again (H2).
 - Discord calls in `index.js`, `events/errorCreate.js`, `events/guildMemberAdd.js`, `events/interactionCreate.js`, the ticket events and the moderation commands are awaited or caught, so a closed DM, deleted channel or missing permission no longer crashes the bot (H1).
+- A failed `mongodb+srv://` lookup (`querySrv` error) now logs a hint pointing to `MONGO_DNS_SERVERS` and `docs/configuration.md`.
 
 ### Security
 

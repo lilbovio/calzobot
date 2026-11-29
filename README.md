@@ -53,6 +53,7 @@ npm start
 | `DISCORD_TOKEN` | The **test** bot's token |
 | `MONGO_URI` | MongoDB connection string |
 | `YOUTUBE_API_KEY` | YouTube Data API key for upload announcements |
+| `MONGO_DNS_SERVERS` | *Optional.* DNS servers for the `mongodb+srv://` lookup, for networks where the router's DNS refuses SRV queries. See [`docs/configuration.md`](docs/configuration.md). |
 
 Server IDs (guild, channels, roles, mod roles) live in [`config.json`](config.json). Make sure they point at the **test server** while you develop. Every key is explained in [`docs/configuration.md`](docs/configuration.md).
 

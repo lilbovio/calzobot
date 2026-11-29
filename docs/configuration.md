@@ -14,8 +14,21 @@ Never commit `.env` or any file that holds a token. `.gitignore` already lists `
 | `DISCORD_TOKEN` | yes | `index.js` (`config.TOKEN`, login and REST command registration) | Bot token. Startup throws if it is missing or starts with `replace_with_`. |
 | `MONGO_URI` | yes | `index.js` (`mongoose.connect`) | MongoDB connection string. Use a replica set (see below). |
 | `YOUTUBE_API_KEY` | yes (checked at startup) | `events/youtubeVideos.js` (search request, and a runtime check at line 35) | YouTube Data API key used to announce new videos. Startup throws if it is missing. |
+| `MONGO_DNS_SERVERS` | no | `index.js` (`applyMongoDnsServers`, runs at startup before the MongoDB connection) | Comma-separated IP addresses used as DNS servers for the MongoDB SRV lookup. Unset by default. See below. |
 
-Check for these names: `grep -rn "process.env" --include=*.js .`. Those three are the only ones the code reads.
+Check for these names: `grep -rn "process.env" --include=*.js .`. The first three are required. `MONGO_DNS_SERVERS` is optional. Those four are the only ones the code reads.
+
+### `MONGO_DNS_SERVERS` (optional)
+
+Set it only when the MongoDB connection fails with `querySrv EREFUSED` (or `ETIMEOUT` / `ENOTFOUND`) on a `mongodb+srv://` URI. Example:
+
+```dotenv
+MONGO_DNS_SERVERS=1.1.1.1,8.8.8.8
+```
+
+- Format: IPv4 or IPv6 addresses separated by commas. Spaces around entries are ignored. Entries that are not IP addresses are skipped with a warning. If no valid entry remains, the variable is ignored and a warning is logged.
+- Startup logs the servers it applies. Leaving the variable unset or empty changes nothing.
+- Scope: the setting calls `dns.setServers()`, which only affects `dns.resolve*()`. The MongoDB driver uses that for SRV and TXT lookups, so only the MongoDB connection is affected. HTTP clients (discord.js, axios) use `dns.lookup()` and keep the system resolver.
 
 Example `.env` (placeholders only):
 
@@ -92,3 +105,13 @@ Rules for local work:
 - **Run and test only on the test server** (the one that uses the test bot's token and its `GUILD_ID`/`CLIENT_ID`). Do not run commands against the production community.
 - Keep `config.json` IDs for the test server when you test. `setAuditoryChannel` writes to the project file, so check `git diff` before you commit. (`setTicketsConfig` writes outside the repo; see above.)
 - Never put a production token in `.env` on a development machine.
+
+## Troubleshooting
+
+### `querySrv EREFUSED _mongodb._tcp.<cluster>`
+
+**Cause:** a `mongodb+srv://` URI needs an SRV DNS lookup. On some networks the router's IPv6 DNS server refuses SRV queries. Node's resolver tries that server first, so the connection fails even though Windows resolves the same name. The bot logs a hint when it sees `querySrv` in the error.
+
+**Fix 1 (bot only):** add `MONGO_DNS_SERVERS=1.1.1.1,8.8.8.8` to `.env` and restart the bot. See [`MONGO_DNS_SERVERS`](#mongo_dns_servers-optional).
+
+**Fix 2 (operating system):** change the DNS servers of the network adapter to servers that answer SRV queries, or disable IPv6 DNS on that adapter. This fixes the problem for every program on the machine, not only the bot.

@@ -18,6 +18,44 @@ if (missingEnvVars.length) {
     throw new Error(`Missing required environment variables: ${missingEnvVars.join(', ')}`);
 }
 
+/**
+ * Applies the optional MONGO_DNS_SERVERS variable (comma-separated IP addresses) with dns.setServers().
+ *
+ * Why: on some home routers the IPv6 DNS server refuses SRV queries. Node's c-ares resolver tries that
+ * server first, so a mongodb+srv:// URI fails with "querySrv EREFUSED", even though Windows resolves the
+ * same name. Pointing Node at a public DNS server that answers SRV queries fixes it.
+ *
+ * Scope: dns.setServers() only changes dns.resolve*(), which the MongoDB driver uses for SRV and TXT
+ * lookups. It does not change dns.lookup(), which discord.js (undici) and axios use, so in practice only
+ * the MongoDB SRV lookup is affected. Unset or empty means nothing is changed.
+ */
+function applyMongoDnsServers() {
+    const raw = process.env.MONGO_DNS_SERVERS;
+    if (!raw || !raw.trim()) return;
+
+    const net = require('net');
+    const entries = raw.split(',').map(entry => entry.trim()).filter(Boolean);
+    const valid = entries.filter(entry => net.isIP(entry) !== 0);
+    const invalid = entries.filter(entry => net.isIP(entry) === 0);
+
+    if (invalid.length) {
+        console.warn(`⚠️ MONGO_DNS_SERVERS tiene valores que no son IP y se ignoran: ${invalid.join(', ')}`);
+    }
+    if (!valid.length) {
+        console.warn('⚠️ MONGO_DNS_SERVERS está definido pero no contiene ninguna IP válida. Se usa la configuración DNS del sistema.');
+        return;
+    }
+
+    try {
+        require('dns').setServers(valid);
+    } catch (err) {
+        console.warn(`⚠️ No se pudo aplicar MONGO_DNS_SERVERS (${err.message}). Se usa la configuración DNS del sistema.`);
+        return;
+    }
+    console.log(`🌐 Servidores DNS para MongoDB (MONGO_DNS_SERVERS): ${valid.join(', ')}`);
+}
+applyMongoDnsServers();
+
 const { Client, GatewayIntentBits, Collection, EmbedBuilder } = require('discord.js');
 /* Builders and REST helper used to turn command definitions into the JSON that Discord expects. */
 const { SlashCommandBuilder } = require('@discordjs/builders');
@@ -243,6 +281,9 @@ async function connectMongo() {
         }
     } catch (err) {
         console.error('❌ Error al conectar a MongoDB:', err.message);
+        if (String(err.message).includes('querySrv')) {
+            console.warn('⚠️ Falló la consulta DNS SRV del URI mongodb+srv://. Si el router no responde consultas SRV, configurá MONGO_DNS_SERVERS=1.1.1.1,8.8.8.8 en .env (ver docs/configuration.md).');
+        }
     }
 
     /* Load the per-guild prefixes stored in MongoDB. If the database is down the defaults from config.json are used. */
