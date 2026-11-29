@@ -2,14 +2,14 @@
  * @file /seejail - Shows the current jail status of a user (remaining time, reason, times jailed).
  *
  * Usage: /seejail usuario:<user>
- * Permission: any member holding a role listed in config.MOD_ROLES (checked in code).
+ * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff).
  * Reply: ephemeral (visible only to the moderator).
  *
  * Read-only: no database writes and no logging.
  */
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Jail = require('../../models/jailSchema');
-const config = require('../../config.json');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -30,16 +30,18 @@ module.exports = {
      */
     async execute(interaction) {
         /*
-         * The deferral happens BEFORE the permission check. The denial branch below calls reply() on a
-         * deferred interaction. discord.js 14.27 throws InteractionAlreadyReplied locally (nothing is sent);
-         * events/interactionCreate.js catches it and sends a generic ephemeral error via followUp, so
-         * non-moderators never see the permission message. In prefix mode, editReply() below edits the
-         * user's own message (see utils/interactionCompat.js), which Discord refuses, so it fails there too.
+         * The check runs BEFORE deferReply. A denied member gets a normal ephemeral reply; calling reply() after a
+         * deferral throws InteractionAlreadyReplied in discord.js 14.27.
          */
-        await interaction.deferReply({ ephemeral: true }); // 🔹 Defer para evitar timeout
-        if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
+        if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
         }
+
+        /*
+         * In prefix mode, editReply() below still edits the user's own message (see utils/interactionCompat.js),
+         * which Discord refuses, so authorized prefix use still fails (H7, not fixed).
+         */
+        await interaction.deferReply({ ephemeral: true }); // 🔹 Defer para evitar timeout
 
         const user = interaction.options.getUser('usuario');
         const jailData = await Jail.findOne({ userId: user.id, guildId: interaction.guild.id });

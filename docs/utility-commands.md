@@ -22,12 +22,12 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 | `/help` | `/help` | Anyone | Shows a hardcoded list of commands (ephemeral in slash mode). |
 | `/ping` | `/ping` (prefix `<prefix>ping` or `<prefix>p`) | Anyone | Shows the gateway latency. |
 | `/report` | `/report razon:<text>` | Anyone | Sends a report to a staff channel, with the reporter's tag and ID. |
-| `/say` | `/say canal:<channel> mensaje:<text>` | Staff (`MOD_ROLES`, checked in code) | Makes the bot post a plain message in a channel. |
-| `/set_auditory_channel` | `/set_auditory_channel canal:<text channel>` | **None enforced** | Sets the channel for audit logs in `config.json`. |
-| `/set_tickets_config` | `/set_tickets_config categoria:<category>` | **None enforced** | Sets the ticket category and posts the ticket panel in the current channel. |
-| `/setwelcome` | `/setwelcome canal:<id> mensaje:<text> [imagen:<bool>]` | **None enforced** | Saves the welcome message settings for the guild. |
+| `/say` | `/say canal:<channel> mensaje:<text>` | Staff (`isStaff`, checked in code) | Makes the bot post a plain message in a channel. |
+| `/set_auditory_channel` | `/set_auditory_channel canal:<text channel>` | Manage Server (`canManageGuild`) | Sets the channel for audit logs in `config.json`. |
+| `/set_tickets_config` | `/set_tickets_config categoria:<category>` | Manage Server (`canManageGuild`) | Sets the ticket category and posts the ticket panel in the current channel. |
+| `/setwelcome` | `/setwelcome canal:<id> mensaje:<text> [imagen:<bool>]` | Manage Server (`canManageGuild`) | Saves the welcome message settings for the guild. |
 
-"Permission" describes what the code enforces. Discord's own default member permissions are not set on any utility command (`setDefaultMemberPermissions` is absent), so every command is visible to every member.
+"Permission" describes what the code enforces. Discord's default member permissions are set only on the three server configuration commands (Manage Server), so Discord hides them from other members. `/say` has none set, so every member sees it, and it checks staff in code.
 
 ## Commands
 
@@ -92,22 +92,22 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **File:** `commands/utility/say.js`
 - **Usage:** `/say canal:<channel> mensaje:<text>`, or `<prefix>say canal:<channel> mensaje:<text>`.
 - **Options:** `canal` (channel, required), `mensaje` (string, required).
-- **Permission:** the caller must hold at least one role from `MOD_ROLES` in `config.json`. The check happens in code only. Owner status is not checked, and `utils/permissions.js` (`isStaff`) is not used here.
+- **Permission:** staff: the owner (`OWNER_ID`) or a role from `MOD_ROLES` in `config.json`, checked with `isStaff` in `execute()`. `/say` has no default member permission, so every member can see it.
 - **Behavior:**
-  1. Rejects callers without a `MOD_ROLES` role (ephemeral message).
+  1. Rejects non-staff callers (ephemeral message).
   2. Rejects channels where the bot cannot send (`isSendable()` is false).
-  3. Sends `mensaje` to the channel as-is. The send is not awaited.
+  3. Sends `mensaje` to the channel, with `allowedMentions` set by the caller's permissions. The send is not awaited.
   4. Replies ephemerally: "Mensaje enviado en #channel".
 - **DB effects:** none. No audit record is written.
 - **Related events:** none. The message posted by the bot is seen by `events/auditored/messageCreate.js` like any other bot message, but bot messages are skipped there.
-- **Risk:** the text is not filtered. Staff can post `@everyone` or any mention, in any channel the bot can reach.
+- **Mentions:** only a caller with Mention Everyone gets `everyone`, `roles` and `users` parsed. Other staff get `users` only, so `@everyone` and `@here` do not ping. The bot still posts in any channel it can reach, and nothing is logged.
 
 ### `/set_auditory_channel`
 
 - **File:** `commands/utility/setAuditoryChannel.js`
 - **Usage:** `/set_auditory_channel canal:<text channel>`.
 - **Options:** `canal` (channel, required, text channels only).
-- **Permission:** **none enforced.** Any member can run it. The only check is on the bot: it needs `ViewChannel` and `SendMessages` in the chosen channel.
+- **Permission:** Manage Server (`canManageGuild`): Discord default member permission, and an in-code check in `execute()`. The bot also needs `ViewChannel` and `SendMessages` in the chosen channel.
 - **Behavior:**
   1. Rejects use outside a guild.
   2. Checks the bot's permissions in the chosen channel.
@@ -121,7 +121,7 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **File:** `commands/utility/setTicketsConfig.js`
 - **Usage:** `/set_tickets_config categoria:<category>`.
 - **Options:** `categoria` (channel, required). It must be a category channel.
-- **Permission:** **none enforced.** Any member can run it and post the ticket panel.
+- **Permission:** Manage Server (`canManageGuild`): Discord default member permission, and an in-code check in `execute()`. Only then can it post the ticket panel.
 - **Behavior:**
   1. Rejects anything that is not a `GuildCategory` ("Debes seleccionar una categoría válida.").
   2. Sets `TICKETS_CATEGORY_ID` on the cached config object, so tickets use the category immediately (until restart). It then writes `config.json` to the wrong path (see ISSUES); the write normally succeeds there, so nothing is logged. `config.json` in the repository has no `TICKETS_CATEGORY_ID`, so after every restart tickets are created outside any category until the command is run again.
@@ -146,7 +146,7 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
   - `canal` (string, required): a channel ID typed as text, not a channel picker.
   - `mensaje` (string, required): the welcome text. `{usuario}` becomes a mention of the new member.
   - `imagen` (boolean, optional): if true, the member's avatar is the embed thumbnail.
-- **Permission:** **none enforced.**
+- **Permission:** Manage Server (`canManageGuild`): Discord default member permission, and an in-code check in `execute()`.
 - **Behavior:** upserts the Welcome document for the guild (`guildId`), overwriting `channelId`, `message` and `image` (an omitted `imagen` is stored as `null`, which turns the thumbnail off; see Resolved questions), then replies "✅ Mensaje de bienvenida configurado correctamente.". Nothing is validated. The channel ID is not checked for existence or for bot permissions.
 - **DB effects:** upsert into the `welcomes` collection, keyed by `guildId`.
 - **Related events:** `events/guildMemberAdd.js` reads the document when a member joins.
@@ -174,7 +174,7 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 
 **Files:** `commands/utility/setwelcome.js`, `models/welcomeSchema.js`, `events/guildMemberAdd.js`.
 
-1. An admin runs `/setwelcome` (no permission check; see ISSUES).
+1. A member with Manage Server runs `/setwelcome` (checked in code, see Permission above).
 2. The Welcome document for the guild is upserted.
 3. When a member joins, `guildMemberAdd.js`:
    - loads the document by `guildId` and returns if there is none;
@@ -224,7 +224,7 @@ The ticket system is split across four files:
 
 - `/set_auditory_channel` writes `AUDITORY_CHANNEL_ID` in `config.json`.
 - `utils/auditHelper.js` and `events/auditored/*` read the value. If the channel does not exist, `auditHelper` logs an error and sends nothing.
-- The command only validates the bot's own permissions in the chosen channel. There is no check on who runs it.
+- The command validates the bot's own permissions in the chosen channel and requires Manage Server (`canManageGuild`) from the caller.
 
 ## Data models
 
@@ -275,13 +275,13 @@ Commands that define only `execute` get an automatic prefix handler.
 
 ## Missing / suggested
 
-- **Permissions:** add `.setDefaultMemberPermissions(...)` or an explicit `isStaff()` check (from `utils/permissions.js`) to `/set_auditory_channel`, `/set_tickets_config` and `/setwelcome`. Consider `/say` the same way.
+- **Permissions:** done in `fix/permissions` for `/set_auditory_channel`, `/set_tickets_config` and `/setwelcome` (Manage Server), and for `/say` (staff check and mention limits).
 - **Help list:** `/help` is hardcoded and omits `/help`, `/say`, `/setwelcome`, `/set_tickets_config`, `/set_auditory_channel`, and several moderation commands (`/ban`, `/kick`, `/unlock`, `/removewarn`, `/seejail`, `/jailhistory`). Generating it from `client.commands` would keep it current.
 - **Report channel:** use `REPORT_CHANNEL_ID` from `config.json` instead of the hardcoded ID, and remove the hardcoded user mention.
 - **Welcome:** add a way to disable or delete the welcome config. Validate the channel ID. Use `replaceAll` for `{usuario}`, or a regex with the `g` flag.
 - **Ticket config persistence:** fix the write path in `setTicketsConfig.js` (use `path.join(__dirname, '..', '..', 'config.json')`, as `setAuditoryChannel.js` does).
 - **Audit message store:** add a unique index on `messageID` (or drop the duplicate-code handling), and add a retention policy or TTL index. Storing full content of every message is also a privacy question.
-- **Say:** filter mentions (`allowedMentions: { parse: [] }`) and log who used it.
+- **Say:** log who used it (mention filtering is done in `fix/permissions`).
 - **Reports:** add a cooldown and an ephemeral confirmation.
 
 ## ISSUES
@@ -293,7 +293,7 @@ Found while reading. Nothing was changed.
 3. `commands/utility/setTicketsConfig.js:24` uses `|` where `||` was meant. It does not short-circuit, so `category.type` is read even when `category` is null (only possible in theory, since the option is required).
 4. `commands/utility/setTicketsConfig.js:111` does not await or catch `channel.send`.
 5. `commands/utility/setTicketsConfig.js:10`: the description says "Estable" (should be "Establece").
-6. `commands/utility/setAuditoryChannel.js:20-41` and `setTicketsConfig.js:20`, `setwelcome.js:20`: no check on the caller. Any member can change the audit channel, the ticket category (and post the panel) and the welcome config.
+6. `commands/utility/setAuditoryChannel.js:20-41` and `setTicketsConfig.js:20`, `setwelcome.js:20`: no check on the caller. Any member can change the audit channel, the ticket category (and post the panel) and the welcome config. **Fixed in `fix/permissions`** (Manage Server check).
 7. `commands/utility/setAuditoryChannel.js:33-35` writes `config.json`, but the running process keeps its cached copy (used by `utils/auditHelper.js:12` and `events/auditored/*`), so the change is not seen until restart (verified: the command edits a separate `JSON.parse` copy, not the cached `require` object).
 8. `commands/utility/report.js:14` uses a hardcoded channel ID that differs from `REPORT_CHANNEL_ID` in `config.json`, which is never read. The mentioned user ID at line 28 is also hardcoded (it matches `OWNER_ID` today).
 9. `commands/utility/report.js:14` reads `interaction.guild` with no guard. Not reachable today: slash commands are registered per guild only, and the client has no `DirectMessages` intent, so prefix messages from DMs never arrive. It would throw if either of those changed.
@@ -331,7 +331,7 @@ Checked against the code and the installed packages (discord.js 14.27.0, mongoos
 
 ## Summary for the docs index
 
-- Nine utility commands in `commands/utility/`: AFK, ping, help, botinfo, report, say, plus three staff-config commands (`set_auditory_channel`, `set_tickets_config`, `setwelcome`) that do not check permissions.
+- Nine utility commands in `commands/utility/`: AFK, ping, help, botinfo, report, say, plus three staff-config commands (`set_auditory_channel`, `set_tickets_config`, `setwelcome`) that check Manage Server (since `fix/permissions`).
 - AFK state lives in memory and in the `afks` collection. It is loaded at startup and cleared when the user writes next.
 - Welcome config lives in the `welcomes` collection and is read by `guildMemberAdd`.
 - Tickets are set up with `/set_tickets_config`, opened from a select menu, and handled by the button and select-menu listeners.

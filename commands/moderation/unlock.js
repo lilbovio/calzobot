@@ -2,7 +2,7 @@
  * @file /unlock - Re-allows sending messages in the current channel for @everyone.
  *
  * Usage: /unlock (no options)
- * Permission: any member holding a role listed in config.MOD_ROLES (checked in code). Default member
+ * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff). Default member
  *             permission is Discord "Manage Channels".
  *
  * Behavior: sets SendMessages = true on the @everyone overwrite of this channel. This is an explicit
@@ -11,7 +11,7 @@
  *           Nothing is stored in the database and nothing is logged.
  */
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
-const config = require('../../config.json');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -29,7 +29,7 @@ module.exports = {
      * @throws {Error} Not caught: fails on threads or missing bot permissions.
      */
     async execute(interaction) {
-        if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
+        if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
         }
 

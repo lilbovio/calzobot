@@ -3,10 +3,9 @@
  * an automatic release.
  *
  * Usage: /jail usuario:<user> tiempo:<Xd|Xh|Xm> [razon:<text>]
- * Permission: Discord "Moderate Members" (set as default member permission only; MOD_ROLES is
- *             not checked in code and the command does not verify role hierarchy).
- *             Default member permissions are applied by Discord to slash commands only, so in prefix
- *             mode (utils/interactionCompat.js) any member can run this command.
+ * Permission: staff (isStaff: the owner or a MOD_ROLES role, checked in execute) AND Discord "Moderate Members"
+ *             (default member permission, enforced by Discord for slash commands and by
+ *             utils/interactionCompat.js for prefix commands). The command does not verify role hierarchy.
  *
  * How the jail system works (end to end):
  *  1. Snapshot the member's current role IDs into rolesPrevios (saved to MongoDB, model "Jail").
@@ -23,6 +22,7 @@
  */
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const Jail = require('../../models/jailSchema');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -52,6 +52,11 @@ module.exports = {
      * @throws {Error} Discord/Mongo errors from roles.set or the DB calls are not caught and propagate.
      */
     async execute(interaction) {
+        /* Checked before any database access or role change. Moderate Members alone is not enough: the caller must also be staff (owner or MOD_ROLES). */
+        if (!isStaff(interaction)) {
+            return interaction.reply({ content: '❌ No tienes permisos para usar este comando.', ephemeral: true });
+        }
+
         const user = interaction.options.getUser('usuario');
         const tiempoStr = interaction.options.getString('tiempo');
         const razon = interaction.options.getString('razon') || 'No especificada';

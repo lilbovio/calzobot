@@ -148,6 +148,16 @@ module.exports = {
 
 The file is picked up automatically at startup. Do not register it in `index.js`.
 
+## Permission model
+
+Three layers apply to every command:
+
+- **Slash commands:** Discord hides and rejects a command using its default member permissions (`setDefaultMemberPermissions`).
+- **Prefix commands:** `utils/interactionCompat.js` applies the same default member permissions check (`hasDefaultMemberPermissions` in `utils/permissions.js`) before `execute()` runs. Commands that define `executeMessage()` bypass this layer.
+- **In code:** every privileged command also checks in `execute()`: `isStaff()` for moderation and staff commands, `canManageGuild()` for server configuration (`/set_auditory_channel`, `/set_tickets_config`, `/setwelcome`), and Discord permissions (`permissions.has`) for `/ban` and `/kick`.
+
+Server admins can change default permissions in the Discord integration settings, so the checks in code are the real guard.
+
 ## Known issues
 
 These were noticed while documenting. They are not fixed here. The full, prioritized list is in [known-issues.md](./known-issues.md).

@@ -2,7 +2,7 @@
  * @file /free - Releases a jailed user before their jail timer expires.
  *
  * Usage: /free usuario:<user>
- * Permission: any member holding a role listed in config.MOD_ROLES (checked in code).
+ * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff).
  *
  * Behavior:
  *  - Deletes the user's Jail record (findOneAndDelete) and restores the roles saved in rolesPrevios.
@@ -16,6 +16,7 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('@discordjs/builders');
 const JailSchema = require('../../models/jailSchema');
 const config = require('../../config.json');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -35,7 +36,7 @@ module.exports = {
      * @returns {Promise<void>} Resolves after replying. Errors are not caught here and propagate.
      */
     async execute(interaction) {
-        if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
+        if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
         }
 

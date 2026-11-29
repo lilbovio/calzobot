@@ -10,15 +10,17 @@
  *   mensaje  (required) Welcome text. {usuario} is replaced with a mention of the new member.
  *   imagen   (optional) If true, the new member's avatar is used as the embed thumbnail.
  *
- * Permissions: none enforced. There are no default member permissions and no staff check.
+ * Permissions: Manage Server (canManageGuild). Default member permissions are set to Manage Server, and execute()
+ * checks it again because server admins can change default member permissions in Discord's integration settings.
  *
  * Database: upserts one document per guild in the Welcome collection (models/welcomeSchema.js).
  * Consumer: events/guildMemberAdd.js reads that document when a member joins and posts the embed.
  *
  * There is no command to disable or delete the welcome message.
  */
-const { SlashCommandBuilder } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const Welcome = require('../../models/welcomeSchema');
+const { canManageGuild } = require('../../utils/permissions');
 
 module.exports = {
     /* Slash definition: required string options "canal" and "mensaje", optional boolean "imagen". */
@@ -35,7 +37,8 @@ module.exports = {
                 .setRequired(true))
         .addBooleanOption(option =>
             option.setName('imagen')
-                .setDescription('¿Incluir una imagen en la bienvenida?')),
+                .setDescription('¿Incluir una imagen en la bienvenida?'))
+        .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
 
     /**
      * Runs /setwelcome: saves the welcome configuration for the guild and confirms.
@@ -45,6 +48,11 @@ module.exports = {
      * @throws {Error} If the database write fails. The caller sends a generic error reply.
      */
     async execute(interaction) {
+        /* Server configuration needs Manage Server (or the owner). Checked here as well as by Discord (and by the prefix guard in utils/interactionCompat.js), because server admins can change default member permissions. */
+        if (!canManageGuild(interaction)) {
+            return interaction.reply({ content: '❌ No tienes permisos para usar este comando.', flags: [64] });
+        }
+
         /* Stored as typed. Nothing checks that the ID is a real text channel or that the bot can post there. */
         const channelID = interaction.options.getString('canal');
         const messageText = interaction.options.getString('mensaje');

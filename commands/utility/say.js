@@ -5,19 +5,21 @@
  *   /say canal:<channel> mensaje:<text>
  *   <prefix>say canal:<channel> mensaje:<text>
  *
- * Permissions: the caller must hold at least one role listed in MOD_ROLES in config.json.
+ * Permissions: staff, meaning the owner or a role listed in MOD_ROLES in config.json (isStaff).
  * This is checked in code only: the command has no default member permissions, so Discord
- * shows it to every member. Owner status is not checked.
+ * shows it to every member.
  * The bot also needs permission to send messages in the target channel.
  *
  * Behavior: checks the caller's roles, checks that the bot can send in the channel, sends the
  * text exactly as typed, and replies ephemerally. Nothing is stored and no audit entry is written.
- * The text is not filtered, so mentions such as @everyone in it will ping.
+ * Mentions are limited by the caller's permissions: only a caller with Mention Everyone can ping
+ * @everyone, @here and roles through the bot (see allowedMentions in execute).
  *
  * Database: none.
  */
 const { SlashCommandBuilder } = require('@discordjs/builders');
-const { MessageFlags } = require('discord.js');
+const { MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /* Slash definition: required channel option "canal" and required string option "mensaje". */
@@ -48,15 +50,10 @@ module.exports = {
     async execute(interaction) {
         const mensaje = interaction.options.getString("mensaje");
         const targetChannel = interaction.options.getChannel("canal");
-        /* interaction.member is null in DMs, so member.roles would throw. The command does not check for a guild first. */
+        /* interaction.member is null in DMs. isStaff() returns false for a missing member, so the denial reply is sent there. */
         const member = interaction.member;
 
-        /* Copy of MOD_ROLES read from config.json. The caller needs at least one of these role IDs. */
-        const modRolesIds = [ ...require('../../config.json').MOD_ROLES ];
-
-        if (!modRolesIds.some(role => 
-            member.roles.cache.has(role)
-        )) {
+        if (!isStaff(interaction)) {
             return interaction.reply({
                 content: "Solo un miembro del staff puede usar este botón!\n||Si eres parte del staff y no puedes usarlo, alerta a un administrador!||",
                 flags: MessageFlags.Ephemeral
@@ -71,8 +68,16 @@ module.exports = {
             });
         }
 
+        /* Only a caller with Mention Everyone may ping @everyone, @here and roles through the bot. Everyone else gets users only,
+           so a staff member without that permission cannot ping the whole server with this command. */
+        const canMentionEveryone = typeof member.permissions?.has === 'function'
+            && member.permissions.has(PermissionFlagsBits.MentionEveryone);
+        const allowedMentions = canMentionEveryone
+            ? { parse: ['users', 'roles', 'everyone'] }
+            : { parse: ['users'] };
+
         /* Not awaited and not caught: a failed send is not reported to the user, but the confirmation below is still sent. */
-        targetChannel.send(mensaje);
+        targetChannel.send({ content: mensaje, allowedMentions });
 
         await interaction.reply({ content: "Mensaje enviado en " + targetChannel.toString(), flags: MessageFlags.Ephemeral });
     }

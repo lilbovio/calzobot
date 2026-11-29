@@ -33,6 +33,11 @@ Write each entry for a person on the team, not for git: say what changed for use
 ### Security
 
 - Fixed the 3 high-severity `npm audit` advisories by updating the lockfile (no `package.json` change): `undici` 6.29.0 → 6.29.1 (used by discord.js), `follow-redirects` → 1.16.3 (used by axios), `mongoose` → 8.24.11. `npm audit` now reports 0 vulnerabilities.
+- `/set_auditory_channel`, `/set_tickets_config` and `/setwelcome` now require Manage Server (or the owner), both as a Discord default permission and in code. Before, any member could change the audit channel, the ticket category and the welcome message.
+- `/jail` now checks staff in code (the owner or a `MOD_ROLES` role). Before, Discord's Moderate Members permission was the only check, and prefix mode did not apply that either. It now needs both, so a member with Moderate Members (or Administrator) but no staff role can no longer jail.
+- Prefix commands (`<prefix>command`) now apply each command's default member permissions, as slash commands already did.
+- `/say` only lets callers with Mention Everyone ping `@everyone`, `@here` and roles through the bot. Other staff get user mentions only.
+- Moderation commands use one staff check (`isStaff`, owner included). The `/warn` and `/removewarn` denials are now ephemeral. `/seejail` checks before deferring, so a non-staff member gets the denial instead of an error (slash only; prefix `/seejail` still fails, see H7).
 
 ## 2026-11-29
 
