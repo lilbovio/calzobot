@@ -1,3 +1,11 @@
+/**
+ * @file Compatibility layer for prefix commands. Commands are written as slash commands (data + execute(interaction)).
+ * This file lets the same command run from a normal chat message such as "c!ban @user reason:...". It parses the text
+ * after the command name into the options declared in the command's slash definition, validates them the way Discord
+ * would, and builds an object that behaves like a ChatInputCommandInteraction. Used by index.js (createMessageHandler)
+ * for commands that only define execute(). Commands that define executeMessage() bypass this file.
+ */
+/* Discord ApplicationCommandOptionType codes. They are copied as constants so that this file does not need discord.js. */
 const SUB_COMMAND_GROUP = 1;
 const SUB_COMMAND = 2;
 const STRING = 3;
@@ -9,9 +17,15 @@ const ROLE = 8;
 const MENTIONABLE = 9;
 const NUMBER = 10;
 
+/* Words accepted as "true" or "false" for boolean options in prefix mode, in Spanish and English. */
 const BOOLEAN_TRUE = new Set(['true', 'verdadero', 'si', 'sí', 'yes', 'y', '1', 'on']);
 const BOOLEAN_FALSE = new Set(['false', 'falso', 'no', 'n', '0', 'off']);
 
+/**
+ * Trims a value and removes one pair of matching quotes around it (double or single).
+ * @param {*} value Value to clean. It is converted with String(), and null or undefined become "".
+ * @returns {string} The cleaned text.
+ */
 function stripQuotes(value) {
     const trimmed = String(value ?? '').trim();
     if (trimmed.length >= 2) {
@@ -22,17 +36,33 @@ function stripQuotes(value) {
     return trimmed;
 }
 
+/**
+ * Parses a "name:value" or "name=value" token. The name must be 1-32 letters, digits or underscores and is lower-cased.
+ * @param {string} token Single argument token.
+ * @returns {{key: string, value: string}|null} The parsed pair, or null when the token has no name prefix. The value can be empty.
+ */
 function keyOf(token) {
     const match = /^([a-zA-Z0-9_]{1,32})\s*[:=]\s*([\s\S]*)$/.exec(token);
     return match ? { key: match[1].toLowerCase(), value: match[2] } : null;
 }
 
+/**
+ * Returns the slash-command JSON for a command, whether its data is a builder (with toJSON) or already plain.
+ * @param {object} command Command object with a data property.
+ * @returns {object|null} Command JSON, or null when the command has no data.
+ */
 function commandData(command) {
     if (!command || !command.data) return null;
     if (typeof command.data.toJSON === 'function') return command.data.toJSON();
     return command.data;
 }
 
+/**
+ * Resolves a user from a prefix argument, which may be a mention or a raw ID.
+ * @param {import('discord.js').Message} message Message that carries the guild and client caches.
+ * @param {string} raw Argument text.
+ * @returns {object|null} Member or User from the cache, or a stub {id, username, bot, tag} when the ID is not cached. null for empty input.
+ */
 function resolveUser(message, raw) {
     const id = String(raw ?? '').replace(/[<@!>]/g, '').trim();
     if (!id) return null;
@@ -41,6 +71,13 @@ function resolveUser(message, raw) {
         || { id, username: id, bot: false, tag: id };
 }
 
+/**
+ * Resolves a channel or role from a prefix argument, which may be a mention or a raw ID.
+ * Only the guild caches are checked. An ID that is not cached still gets a stub, so the result is not guaranteed to exist in the guild.
+ * @param {import('discord.js').Message} message Message that carries the guild cache.
+ * @param {string} raw Argument text.
+ * @returns {object|null} Channel or role from the cache, or a stub {id, name, toString}. null for empty input.
+ */
 function resolveSnowflake(message, raw) {
     const id = String(raw ?? '').replace(/[<@!#>]/g, '').trim();
     if (!id) return null;
@@ -49,6 +86,13 @@ function resolveSnowflake(message, raw) {
         || { id, name: id, toString: () => `<@&${id}>` };
 }
 
+/**
+ * Converts one argument to the type declared by its slash-command option, with the same checks that Discord applies.
+ * @param {object} option Option JSON (type, name, required, choices, min_value, max_value).
+ * @param {string|undefined} raw Raw argument text. undefined means the option was not supplied.
+ * @param {import('discord.js').Message} message Used to resolve mentions.
+ * @returns {{value?: *, error?: string, missing?: boolean}} One of: value (converted), error (user-facing message in Spanish), or missing: true.
+ */
 function coerce(option, raw, message) {
     if (raw === undefined) return { missing: true };
 
@@ -100,6 +144,14 @@ function coerce(option, raw, message) {
     return { value: stripQuotes(raw) };
 }
 
+/**
+ * Assigns the argument tokens to options.
+ * Tokens with a known name (name:value) are bound by name, and a value continues until the next known name.
+ * Other tokens fill the first option that has not been assigned yet, in declaration order.
+ * @param {string[]} tokens Tokens after the command name and subcommand.
+ * @param {object[]} options Option definitions to fill.
+ * @returns {{values: Map<string, string>, unknownKeys: string[]}} Raw text per option name, and the names of unknown keyed tokens.
+ */
 function parseArguments(tokens, options) {
     const byName = new Map(options.map(option => [option.name.toLowerCase(), option]));
     const values = new Map();
@@ -116,6 +168,7 @@ function parseArguments(tokens, options) {
         const token = tokens[index];
         const keyed = keyOf(token);
 
+        /* Unknown name:value tokens are also assigned by position here. buildMessageInteraction rejects the command when unknownKeys is not empty, so this only changes the result of the error path. */
         if (!keyed || !byName.has(keyed.key)) {
             if (keyed) unknownKeys.push(keyed.key);
             assign(options.find(option => !values.has(option.name)), token, index);
@@ -152,11 +205,22 @@ function parseArguments(tokens, options) {
     return { values, unknownKeys };
 }
 
+/**
+ * Builds the "Uso: ..." help line shown when the arguments are wrong. Only the name:value form is shown. The parser
+ * also accepts positional tokens (parseArguments assigns them to the first unfilled option), but name:value is the
+ * unambiguous form.
+ * @param {object} data Command JSON (uses name).
+ * @param {object[]} options Options to list.
+ * @param {string|null} subcommand Subcommand name, or null.
+ * @param {string} prefix Prefix shown in front of the command name.
+ * @returns {string} Usage text in Markdown.
+ */
 function buildUsage(data, options, subcommand, prefix) {
     // El shim solo parsea clave:valor, asi que la ayuda tiene que mostrar esa
     // forma: con sintaxis posicional el comando falla siempre.
     const parts = options.map(option => {
         if (option.type === SUB_COMMAND_GROUP || option.type === SUB_COMMAND) return `[${option.name}]`;
+        /* 6 is the USER option type (see the constants at the top of this file). */
         const piece = `${option.name}:${option.type === 6 ? '<mencion>' : '<texto>'}`;
         return option.required ? piece : `[${piece}]`;
     });
@@ -164,6 +228,13 @@ function buildUsage(data, options, subcommand, prefix) {
     return `Uso: \`${head} ${parts.join(' ')}\``;
 }
 
+/**
+ * Converts a reply payload written for interaction.reply() into a payload for message.reply() or channel.send().
+ * A string becomes { content }. null or undefined become a default "done" message. Interaction-only fields (flags, ephemeral,
+ * fetchReply, withResponse) are removed. So an ephemeral reply is sent publicly in prefix mode.
+ * @param {string|object|null|undefined} payload Reply content or options.
+ * @returns {object} Message payload.
+ */
 function normalizePayload(payload) {
     if (typeof payload === 'string') return { content: payload };
     if (payload === null || payload === undefined) return { content: '✅ Listo.' };
@@ -172,6 +243,15 @@ function normalizePayload(payload) {
     return rest;
 }
 
+/**
+ * Builds an object that behaves like a ChatInputCommandInteraction from a prefix message, so that a slash
+ * command's execute() can run unchanged. It also parses the subcommand, the options, and checks them.
+ * @param {import('discord.js').Message} message Message that triggered the command.
+ * @param {string[]} [args=[]] Tokens after the command name.
+ * @param {object} command Command object that has data.
+ * @param {string} [prefix='/'] Prefix shown in usage text.
+ * @returns {{interaction?: object, subcommand?: (string|null), error?: string, usage?: string}} On success { interaction, subcommand }. On failure { error, usage }.
+ */
 function buildMessageInteraction(message, args = [], command, prefix = '/') {
     const data = commandData(command);
     if (!data) return { error: 'Este comando no tiene definición de slash command.' };
@@ -235,6 +315,7 @@ function buildMessageInteraction(message, args = [], command, prefix = '/') {
         return value;
     };
 
+    /* Subset of CommandInteractionOptionResolver. A getter returns null when the option was not supplied or has an unexpected type. getAttachment is not supported and always returns null. */
     const optionsApi = {
         data: options,
         getSubcommand: () => subcommand,
@@ -250,6 +331,7 @@ function buildMessageInteraction(message, args = [], command, prefix = '/') {
         getAttachment: () => null
     };
 
+    /* The first reply goes through message.reply(). Later replies are sent as normal channel messages. */
     let replied = false;
     let deferred = false;
 
@@ -262,6 +344,7 @@ function buildMessageInteraction(message, args = [], command, prefix = '/') {
         return message.channel.send(normalized);
     };
 
+    /* Stub that exposes the subset of interaction properties and methods that commands use. Anything else from the real interaction API (for example update or showModal) is not present. */
     const interaction = {
         id: `prefix-${message.id}`,
         commandName: data.name,
@@ -282,6 +365,8 @@ function buildMessageInteraction(message, args = [], command, prefix = '/') {
         reply: send,
         async deferReply() { deferred = true; },
         async deferUpdate() { deferred = true; },
+        /* Edits the user's own message: Discord refuses to let a bot edit another user's message, so any command that
+           calls editReply() (for example /seejail) fails in prefix mode. */
         async editReply(payload) { return message.edit(normalizePayload(payload)); },
         async followUp(payload) { return message.channel.send(normalizePayload(payload)); },
         async fetchReply() { return message; }
@@ -290,9 +375,18 @@ function buildMessageInteraction(message, args = [], command, prefix = '/') {
     return { interaction, subcommand };
 }
 
+/**
+ * Creates a prefix-message handler for a command that defines only execute(interaction, client).
+ * The handler builds the interaction stub, sends the error and usage text when parsing fails, and otherwise runs execute().
+ * The prefix in the usage text is the first prefix for the guild (see prefixService).
+ * @param {object} command Command object with an execute() function.
+ * @returns {(message: import('discord.js').Message, args: string[], client?: object) => Promise<void>} Handler for messages.
+ * @throws Does not throw. Errors from execute() are logged, and the user gets a generic error message.
+ */
 function createMessageHandler(command) {
     return async function executeMessage(message, args, client) {
         const data = commandData(command);
+        /* Required inside the function, not at the top of the file. There is no circular dependency to avoid: prefixService only requires its model and config.json. Node caches modules, so this returns the same instance index.js loaded; a top-level require would behave the same. */
         const prefixService = require('../services/prefixService');
         const guildPrefix = data ? prefixService.getPrefixes(message.guild?.id)[0] : null;
         const { interaction, error, usage } = buildMessageInteraction(message, args, command, guildPrefix || '/');

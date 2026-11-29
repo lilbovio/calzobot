@@ -1,3 +1,21 @@
+/**
+ * @file /bet command: staff-run prediction markets that members wager coins on.
+ *
+ * Subcommands:
+ * - create (staff): question, 2 to 5 outcomes, duration choice, optional rules text.
+ * - list (everyone): up to 5 open or closed markets, ephemeral.
+ * - view (everyone): one market's pools, estimated odds, and the caller's own position. Ephemeral.
+ * - wager (everyone): stake coins on one outcome, or top up the same outcome. Ephemeral.
+ * - close (staff): close a market early so it takes no more wagers.
+ * - resolve (staff): settle the market with the winning outcome, or refund it when that is not possible.
+ * - cancel (staff): cancel and refund every wager. A reason is required.
+ *
+ * Staff means isStaff() from utils/permissions.js: the owner or a role in config MOD_ROLES.
+ * The creator of a market cannot resolve it (enforced in betService).
+ *
+ * Replies are ephemeral except create, close, resolve and cancel, which are public.
+ * Money rules and payout math live in services/betService.js. See docs/betting.md.
+ */
 const { SlashCommandBuilder, EmbedBuilder } = require('@discordjs/builders');
 const betService = require('../../services/betService');
 const { BET } = betService;
@@ -15,8 +33,18 @@ const {
 const { describeError, MESSAGES } = require('../../utils/economyErrors');
 const Wager = require('../../models/wagerSchema');
 
+/**
+ * Option names of /bet create that hold outcome labels. opcion1 and opcion2 are required. Empty
+ * optional ones are dropped. These names must match the option builders below.
+ * @type {string[]}
+ */
 const OUTCOME_OPTIONS = ['opcion1', 'opcion2', 'opcion3', 'opcion4', 'opcion5'];
 
+/**
+ * Duration choices for /bet create. The value is parsed by durationToMs, and the market closes
+ * that long after creation.
+ * @type {Array<{name: string, value: string}>}
+ */
 const DURATIONS = [
     { name: '30 minutos', value: '30m' },
     { name: '1 hora', value: '1h' },
@@ -29,6 +57,7 @@ const DURATIONS = [
     { name: '14 días', value: '14d' }
 ];
 
+/** Display label for each market status. */
 const STATUS_LABELS = {
     open: '🟢 Abierto',
     closed: '🟡 Cerrado',
@@ -36,6 +65,7 @@ const STATUS_LABELS = {
     cancelled: '❌ Cancelado'
 };
 
+/** Embed color for each market status. */
 const STATUS_COLORS = {
     open: 0x57f287,
     closed: 0xfee75c,
@@ -43,14 +73,33 @@ const STATUS_COLORS = {
     cancelled: 0xed4245
 };
 
+/** Milliseconds per duration unit: m (minute), h (hour), d (day). */
 const DURATION_UNITS = { m: 60000, h: 3600000, d: 86400000 };
 
+/**
+ * Parses a duration such as "30m", "3h" or "1d" into milliseconds.
+ * @param {string|null|undefined} value - Duration code.
+ * @returns {number|null} Milliseconds, or null if the format is invalid.
+ */
 function durationToMs(value) {
     const match = /^(\d{1,3})([mhd])$/.exec(String(value || ''));
     if (!match) return null;
     return Number(match[1]) * DURATION_UNITS[match[2]];
 }
 
+/**
+ * Builds the detailed market embed used by /bet view and /bet create. close, resolve and cancel build their own embeds.
+ *
+ * Contents: status, close time, total pool, number of bettors, one field per outcome (pool, share of
+ * the pool, a bar, and the estimated odds per 1 coin), the viewer's own position with a projected
+ * payout if they have a wager, the settlement summary when settled, and the cancellation reason when cancelled.
+ *
+ * @param {Object} market - BetMarket document.
+ * @param {{pools: Map<string, {total: number, bettors: number}>, totalPool: number}|null} pools - Result of
+ *   getPools. null is treated as an empty market.
+ * @param {Object|null} [viewerWager] - The viewer's own Wager document, if any.
+ * @returns {import('@discordjs/builders').EmbedBuilder} The embed.
+ */
 function buildMarketEmbed(market, pools, viewerWager = null) {
     const totalPool = pools ? pools.totalPool : 0;
     const totalBets = pools
@@ -79,6 +128,7 @@ function buildMarketEmbed(market, pools, viewerWager = null) {
         const total = data ? data.total : 0;
         const bettors = data ? data.bettors : 0;
         const share = totalPool > 0 ? total / totalPool : 0;
+        /* NOTE: estimatePayout floors its result, so this 1-coin estimate only shows whole-number odds (for example 1.00x) in most markets. See docs/betting.md, "known issues". */
         const multiplier = betService.estimatePayout(1, total, totalPool - total);
         const isMine = !!viewerWager && viewerWager.outcomeId === outcome.id;
 
@@ -94,6 +144,7 @@ function buildMarketEmbed(market, pools, viewerWager = null) {
     });
 
     if (viewerWager) {
+        /* The projection uses the viewer's full stake against the current pools. It is the same formula as settlement. */
         const ownTotal = pools ? (pools.pools.get(viewerWager.outcomeId)?.total || 0) : 0;
         const projected = betService.estimatePayout(viewerWager.stake, ownTotal, totalPool - ownTotal);
         const label = market.outcomes.find(o => o.id === viewerWager.outcomeId)?.label || viewerWager.outcomeId;
@@ -112,6 +163,7 @@ function buildMarketEmbed(market, pools, viewerWager = null) {
         });
     }
 
+    /* The settlement section appears only for settled markets. */
     if (market.status === 'settled' && market.settlement) {
         embed.addFields({
             name: 'Liquidación',
@@ -130,17 +182,33 @@ function buildMarketEmbed(market, pools, viewerWager = null) {
         embed.addFields({ name: 'Motivo de cancelación', value: truncate(market.cancellationReason, 1024) });
     }
 
+    /* The footer shows the fee rate, so members know the cut before they bet. */
     if (market.creatorId) embed.setFooter({ text: `Creado por <@${market.creatorId}> \u00b7 Comisión ${formatPercent(BET.feeRate)}` });
 
     return embed;
 }
 
+/**
+ * Finds an outcome by its id ("o1".."o5") or by its label. Matching is case-insensitive. The id match
+ * is tried first across all outcomes, then the label match.
+ * @param {Object} market - BetMarket document.
+ * @param {string|null|undefined} value - Typed value.
+ * @returns {Object|undefined} The outcome {id, label}, or undefined.
+ */
 function findOutcome(market, value) {
     const input = String(value || '').trim();
     return market.outcomes.find(outcome => outcome.id.toLowerCase() === input.toLowerCase())
         || market.outcomes.find(outcome => outcome.label.toLowerCase() === input.toLowerCase());
 }
 
+/**
+ * Autocomplete for the id, resultado and opcion options. Always answers, with an empty list on error.
+ * - id: prefix search on market IDs. Other subcommands show open and closed markets. view shows
+ *   everything when estado is not "activas", so history is included by default.
+ * - opcion / resultado: outcomes of the market already typed in the id option.
+ * @param {import('discord.js').AutocompleteInteraction} interaction - Autocomplete interaction.
+ * @returns {Promise<void>} Discord responds with the suggestions.
+ */
 async function autocomplete(interaction) {
     if (!interaction.inGuild()) return interaction.respond([]);
 
@@ -150,6 +218,7 @@ async function autocomplete(interaction) {
     try {
         if (focused.name === 'id') {
             const estados = interaction.options.getString('estado');
+            /* For /bet view, estado not set to "activas" means no status filter, so settled and cancelled markets show up too. */
             let statuses = ['open', 'closed'];
             if (subcommand === 'view') statuses = estados === 'activas' ? ['open', 'closed'] : undefined;
             const markets = await betService.searchMarkets(interaction.guildId, focused.value, { statuses });
@@ -177,6 +246,13 @@ async function autocomplete(interaction) {
     }
 }
 
+/**
+ * /bet create (staff only). Creates an open market that closes after the chosen duration.
+ * The reply is public. The market ID is in the footer so staff can share it.
+ * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+ * @returns {Promise<import('discord.js').InteractionResponse>}
+ * @throws {EconomyError} Validation errors from betService.createMarket.
+ */
 async function handleCreate(interaction) {
     if (!isStaff(interaction)) {
         return interaction.reply({ content: `❌ ${MESSAGES.not_staff}`, flags: [64] });
@@ -193,6 +269,7 @@ async function handleCreate(interaction) {
         .map(name => interaction.options.getString(name))
         .filter(value => value !== null && value.trim().length > 0);
 
+    /* The close time is an absolute date, stored in the market. No timer is used to close it. */
     const closesAt = new Date(Date.now() + durationMs);
     const market = await betService.createMarket({
         guildId: interaction.guildId,
@@ -211,7 +288,14 @@ async function handleCreate(interaction) {
     return interaction.reply({ content: '\u2705 Mercado creado.', embeds: [embed] });
 }
 
+/**
+ * /bet list (everyone). Shows up to 5 of the 10 newest open or closed markets, one ephemeral embed each.
+ * Settled and cancelled markets are not listed.
+ * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+ * @returns {Promise<import('discord.js').InteractionResponse>}
+ */
 async function handleList(interaction) {
+    /* A market whose closesAt has passed can still show as "open" here until staff act on it. Wagers are refused in that state. */
     const markets = await betService.listMarkets(interaction.guildId, { statuses: ['open', 'closed'], limit: 10 });
 
     if (!markets.length) {
@@ -249,6 +333,13 @@ async function handleList(interaction) {
     });
 }
 
+/**
+ * /bet view (everyone). Shows one market in detail, ephemeral. With estado "activas", settled and
+ * cancelled markets are refused with market_not_open.
+ * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+ * @returns {Promise<import('discord.js').InteractionResponse>}
+ * @throws {EconomyError} market_not_found, market_not_open.
+ */
 async function handleView(interaction) {
     const marketId = interaction.options.getString('id');
     const market = await betService.getMarket(interaction.guildId, marketId);
@@ -260,12 +351,21 @@ async function handleView(interaction) {
     }
 
     const pools = await betService.getPools(interaction.guildId, market.marketId);
+    /* Read directly here, not through the service, to show the viewer's own position. */
     const viewerWager = await Wager.findOne({ guildId: interaction.guildId, marketId: market.marketId, userId: interaction.user.id });
     const embed = buildMarketEmbed(market, pools, viewerWager);
 
     return interaction.reply({ embeds: [embed], flags: [64] });
 }
 
+/**
+ * /bet wager (everyone). Places a wager or a top-up on one outcome. The outcome can be typed as its
+ * label or as its id. The interaction id is the idempotency reference. Ephemeral confirmation with
+ * the projected payout.
+ * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+ * @returns {Promise<import('discord.js').InteractionResponse>}
+ * @throws {EconomyError} market_not_found, invalid_outcome, and the errors of betService.placeWager.
+ */
 async function handleWager(interaction) {
     const marketId = interaction.options.getString('id');
     const outcomeInput = interaction.options.getString('opcion');
@@ -288,6 +388,7 @@ async function handleWager(interaction) {
 
     const pools = await betService.getPools(interaction.guildId, market.marketId);
     const ownTotal = pools.pools.get(outcome.id)?.total || 0;
+    /* Read after the wager commits, so the projection includes the new stake. It can still change until close. */
     const estimated = betService.estimatePayout(result.wager.stake, ownTotal, pools.totalPool - ownTotal);
     const newShare = pools.totalPool > 0 ? ownTotal / pools.totalPool : 0;
 
@@ -308,6 +409,12 @@ async function handleWager(interaction) {
     return interaction.reply({ embeds: [embed], flags: [64] });
 }
 
+/**
+ * /bet close (staff only). Closes an open market before its close time. The reply is public.
+ * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+ * @returns {Promise<import('discord.js').InteractionResponse>}
+ * @throws {EconomyError} market_not_found, market_not_open.
+ */
 async function handleClose(interaction) {
     if (!isStaff(interaction)) {
         return interaction.reply({ content: `❌ ${MESSAGES.not_staff}`, flags: [64] });
@@ -332,6 +439,14 @@ async function handleClose(interaction) {
     return interaction.reply({ embeds: [embed] });
 }
 
+/**
+ * /bet resolve (staff only). Settles the market with the winning outcome. The reply is public.
+ * If the service refunds instead of paying (no winning wagers, or only one outcome funded), the
+ * reply says so and shows the refunded total.
+ * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+ * @returns {Promise<import('discord.js').InteractionResponse>}
+ * @throws {EconomyError} market_not_found, invalid_outcome, creator_cannot_resolve, already_settled.
+ */
 async function handleResolve(interaction) {
     if (!isStaff(interaction)) {
         return interaction.reply({ content: `❌ ${MESSAGES.not_staff}`, flags: [64] });
@@ -367,6 +482,7 @@ async function handleResolve(interaction) {
         return interaction.reply({ embeds: [embed] });
     }
 
+    /* Only reached for a real payout. The refund path returns earlier. */
     const settlement = result.settlement;
     const embed = new EmbedBuilder()
         .setColor(STATUS_COLORS.settled)
@@ -383,6 +499,13 @@ async function handleResolve(interaction) {
     return interaction.reply({ embeds: [embed] });
 }
 
+/**
+ * /bet cancel (staff only). Cancels the market and refunds every wager. The reason is required.
+ * The reply is public.
+ * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+ * @returns {Promise<import('discord.js').InteractionResponse>}
+ * @throws {EconomyError} reason_required, reason_too_long, market_not_found, already_settled.
+ */
 async function handleCancel(interaction) {
     if (!isStaff(interaction)) {
         return interaction.reply({ content: `❌ ${MESSAGES.not_staff}`, flags: [64] });
@@ -408,6 +531,11 @@ async function handleCancel(interaction) {
     return interaction.reply({ embeds: [embed] });
 }
 
+/**
+ * Subcommand name to handler. Staff checks are done inside the handlers (create, close, resolve,
+ * cancel), not here, because the command as a whole is open to everyone.
+ * @type {Object<string, function(import('discord.js').ChatInputCommandInteraction): Promise<*>>}
+ */
 const HANDLERS = {
     create: handleCreate,
     list: handleList,
@@ -418,8 +546,13 @@ const HANDLERS = {
     cancel: handleCancel
 };
 
+/* __test exposes pure helpers for tests. The bot does not use them at runtime. */
 module.exports = {
     __test: { buildMarketEmbed, durationToMs, findOutcome },
+    /*
+     * Slash command definition. Option limits come from BET (question 200, outcome 50, description 1000,
+     * reason 300 characters). The outcome options are opcion1 to opcion5. The duration choices are in DURATIONS.
+     */
     data: new SlashCommandBuilder()
         .setName('bet')
         .setDescription('Mercados de apuestas entre miembros con monedas virtuales.')
@@ -547,6 +680,17 @@ module.exports = {
 
     autocomplete,
 
+    /**
+     * Entry point for /bet, from slash or prefix. Rejects use outside a server, picks the handler for
+     * the subcommand, and turns any thrown error into an ephemeral message through describeError
+     * (followUp if a reply already went out).
+     *
+     * The command never calls deferReply, so every handler must answer within Discord's 3-second window.
+     * Resolve and cancel on large markets may run longer than that.
+     *
+     * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+     * @returns {Promise<import('discord.js').InteractionResponse|import('discord.js').Message|void>}
+     */
     async execute(interaction) {
         if (!interaction.inGuild()) {
             return interaction.reply({ content: `❌ ${MESSAGES.not_in_guild}`, flags: [64] });

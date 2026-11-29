@@ -1,7 +1,26 @@
+/**
+ * @file /say command. Staff only: makes the bot post a plain text message in a chosen channel.
+ *
+ * Usage:
+ *   /say canal:<channel> mensaje:<text>
+ *   <prefix>say canal:<channel> mensaje:<text>
+ *
+ * Permissions: the caller must hold at least one role listed in MOD_ROLES in config.json.
+ * This is checked in code only: the command has no default member permissions, so Discord
+ * shows it to every member. Owner status is not checked.
+ * The bot also needs permission to send messages in the target channel.
+ *
+ * Behavior: checks the caller's roles, checks that the bot can send in the channel, sends the
+ * text exactly as typed, and replies ephemerally. Nothing is stored and no audit entry is written.
+ * The text is not filtered, so mentions such as @everyone in it will ping.
+ *
+ * Database: none.
+ */
 const { SlashCommandBuilder } = require('@discordjs/builders');
 const { MessageFlags } = require('discord.js');
 
 module.exports = {
+    /* Slash definition: required channel option "canal" and required string option "mensaje". */
     data: new SlashCommandBuilder()
         .setName('say')
         .setDescription('Envia un mensaje en un canal especifico.')
@@ -17,13 +36,22 @@ module.exports = {
         ),
 
     /**
+     * Runs /say: validates the caller and the target channel, then sends the message.
+     *
+     * @param {import('discord.js').ChatInputCommandInteraction} interaction The slash interaction, or the compatibility object in prefix mode.
+     * @returns {Promise<void>} Resolves after the confirmation reply. Rejections are not caught.
+     * @throws {TypeError} In prefix mode, if the channel is not in the cache: the placeholder object has no isSendable method.
+     */
+    /**
     * @param {import('discord.js').CommandInteraction} interaction
     */
     async execute(interaction) {
         const mensaje = interaction.options.getString("mensaje");
         const targetChannel = interaction.options.getChannel("canal");
+        /* interaction.member is null in DMs, so member.roles would throw. The command does not check for a guild first. */
         const member = interaction.member;
 
+        /* Copy of MOD_ROLES read from config.json. The caller needs at least one of these role IDs. */
         const modRolesIds = [ ...require('../../config.json').MOD_ROLES ];
 
         if (!modRolesIds.some(role => 
@@ -35,6 +63,7 @@ module.exports = {
             });
         }
 
+        /* Also rejects channels where the bot cannot send. In prefix mode a channel that is not cached is a plain object without isSendable, so this line throws. */
         if (!targetChannel.isSendable()) {
             return interaction.reply({
                 content: "No puedo enviar mensajes en ese canal",
@@ -42,6 +71,7 @@ module.exports = {
             });
         }
 
+        /* Not awaited and not caught: a failed send is not reported to the user, but the confirmation below is still sent. */
         targetChannel.send(mensaje);
 
         await interaction.reply({ content: "Mensaje enviado en " + targetChannel.toString(), flags: MessageFlags.Ephemeral });

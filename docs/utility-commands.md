@@ -1,0 +1,338 @@
+# Utility commands
+
+Documentation for the utility commands and the subsystems they configure: AFK, welcome messages, tickets, reports and the audit channel. Placeholders such as `<REPORT_CHANNEL_ID>` stand for real values. Real IDs and secrets live in `config.json` and `.env` only.
+
+## Overview
+
+The utility folder is `commands/utility/`. It contains nine command modules. Four supporting modules back them: `services/afkService.js`, `models/afkSchema.js`, `models/welcomeSchema.js` and `models/messageSchema.js`.
+
+Every command works in two ways:
+
+- **Slash**: `execute(interaction, client)` is called by `events/interactionCreate.js`.
+- **Prefix**: `messageCreate` (`events/messageCreate.js`) looks up the command by name or alias and calls `executeMessage`. Commands that only define `execute` get an automatic `executeMessage` from `utils/interactionCompat.js`. That layer turns the message into a fake interaction and parses `key:value` arguments. Its details are in the "Prefix mode" section below.
+
+The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guild can set its own prefix with the moderation command `/setprefix`, which is stored in the Prefix collection.
+
+### Summary table
+
+| Command | Usage | Permission | Description |
+| --- | --- | --- | --- |
+| `/afk` | `/afk [razon]` | Anyone | Marks you as AFK with an optional reason. The state clears when you next write a message. |
+| `/botinfo` | `/botinfo` | Anyone | Shows the bot ping, prefix, owner mention and a hosting link. |
+| `/help` | `/help` | Anyone | Shows a hardcoded list of commands (ephemeral in slash mode). |
+| `/ping` | `/ping` (prefix `<prefix>ping` or `<prefix>p`) | Anyone | Shows the gateway latency. |
+| `/report` | `/report razon:<text>` | Anyone | Sends a report to a staff channel, with the reporter's tag and ID. |
+| `/say` | `/say canal:<channel> mensaje:<text>` | Staff (`MOD_ROLES`, checked in code) | Makes the bot post a plain message in a channel. |
+| `/set_auditory_channel` | `/set_auditory_channel canal:<text channel>` | **None enforced** | Sets the channel for audit logs in `config.json`. |
+| `/set_tickets_config` | `/set_tickets_config categoria:<category>` | **None enforced** | Sets the ticket category and posts the ticket panel in the current channel. |
+| `/setwelcome` | `/setwelcome canal:<id> mensaje:<text> [imagen:<bool>]` | **None enforced** | Saves the welcome message settings for the guild. |
+
+"Permission" describes what the code enforces. Discord's own default member permissions are not set on any utility command (`setDefaultMemberPermissions` is absent), so every command is visible to every member.
+
+## Commands
+
+### `/afk`
+
+- **File:** `commands/utility/afk.js`
+- **Usage:** `/afk [razon]`, or `<prefix>afk [reason]` (the trailing text is taken as the reason).
+- **Options:** `razon` (string, optional, max 300 characters). An empty value becomes `Sin razón`.
+- **Permission:** none.
+- **Behavior:**
+  1. Reads the reason and cuts it to 300 characters.
+  2. Calls `afkService.set(userId, reason)`. This upserts the AFK document and updates the cache.
+  3. Replies with a blue embed, "Modo AFK activado", that shows the reason.
+- **DB effects:** upsert into the `afks` collection (see the AFK data model).
+- **Related events:** `events/messageCreate.js` removes the AFK state on the user's next message and posts "Estado AFK eliminado". It also warns anyone who mentions the user.
+- **Example:** `/afk razon:comiendo` then, when someone mentions you, the bot replies "está AFK desde hace 12 minutos, Razón: comiendo".
+
+### `/botinfo`
+
+- **File:** `commands/utility/botinfo.js`
+- **Usage:** `/botinfo` (prefix form also works, no options).
+- **Permission:** none.
+- **Behavior:** builds an embed with the WebSocket ping (`client.ws.ping`), the prefix from `config.json`, and a mention of `OWNER_ID`. It also adds a link button to the hosting provider's Discord server.
+- **DB effects:** none. Reads `config.json` when the module loads.
+- **Related events:** none.
+- **Example:** `/botinfo`.
+
+### `/help`
+
+- **File:** `commands/utility/help.js`
+- **Usage:** `/help` or `<prefix>help`.
+- **Permission:** none.
+- **Behavior:** sends an embed with a fixed list of commands grouped by category. The footer shows the guild's prefix from `prefixService`. In slash mode the reply is ephemeral. In prefix mode the compatibility layer drops the ephemeral flag, so the reply is public.
+- **DB effects:** none. Reads the prefix from `prefixService`'s in-memory cache (filled from the Prefix collection at startup).
+- **Known gap:** the list is written by hand and is incomplete (see "Missing / suggested").
+
+### `/ping`
+
+- **File:** `commands/utility/ping.js`
+- **Usage:** `/ping`, `<prefix>ping`, or the alias `<prefix>p`.
+- **Permission:** none.
+- **Behavior:** slash mode sends "Pinging..." and then edits it to "Pong! 🏓 <n>ms". The number is `client.ws.ping`, the gateway heartbeat, not the round-trip time. The prefix version (`executeMessage`) does the same thing with a message edit.
+- **DB effects:** none.
+- **Related events:** none. The alias `p` is matched in `events/messageCreate.js`.
+
+### `/report`
+
+- **File:** `commands/utility/report.js`
+- **Usage:** `/report razon:<text>`, or `<prefix>report razon:<text>`.
+- **Options:** `razon` (string, required).
+- **Permission:** none. Any member can file a report.
+- **Behavior:**
+  1. Looks up a hardcoded channel ID in the guild's channel cache. If it is missing, it replies "Canal de reportes no encontrado."
+  2. Sends an embed titled "Nuevo Reporte" with the reporter's tag, the reporter's user ID and the reason. The message also mentions a hardcoded staff user.
+  3. Replies "✅ Reporte enviado correctamente." publicly.
+- **DB effects:** none.
+- **Configuration note:** the channel ID and the mentioned user ID are hardcoded (`<REPORT_CHANNEL_ID>` and `<STAFF_USER_ID>` in the code). `REPORT_CHANNEL_ID` in `config.json` is not read. The two channel IDs are different. See ISSUES.
+- **Example:** `/report razon:Usuario spameando en #general`.
+
+### `/say`
+
+- **File:** `commands/utility/say.js`
+- **Usage:** `/say canal:<channel> mensaje:<text>`, or `<prefix>say canal:<channel> mensaje:<text>`.
+- **Options:** `canal` (channel, required), `mensaje` (string, required).
+- **Permission:** the caller must hold at least one role from `MOD_ROLES` in `config.json`. The check happens in code only. Owner status is not checked, and `utils/permissions.js` (`isStaff`) is not used here.
+- **Behavior:**
+  1. Rejects callers without a `MOD_ROLES` role (ephemeral message).
+  2. Rejects channels where the bot cannot send (`isSendable()` is false).
+  3. Sends `mensaje` to the channel as-is. The send is not awaited.
+  4. Replies ephemerally: "Mensaje enviado en #channel".
+- **DB effects:** none. No audit record is written.
+- **Related events:** none. The message posted by the bot is seen by `events/auditored/messageCreate.js` like any other bot message, but bot messages are skipped there.
+- **Risk:** the text is not filtered. Staff can post `@everyone` or any mention, in any channel the bot can reach.
+
+### `/set_auditory_channel`
+
+- **File:** `commands/utility/setAuditoryChannel.js`
+- **Usage:** `/set_auditory_channel canal:<text channel>`.
+- **Options:** `canal` (channel, required, text channels only).
+- **Permission:** **none enforced.** Any member can run it. The only check is on the bot: it needs `ViewChannel` and `SendMessages` in the chosen channel.
+- **Behavior:**
+  1. Rejects use outside a guild.
+  2. Checks the bot's permissions in the chosen channel.
+  3. Reads `config.json` (using an absolute path built from `__dirname`), sets `AUDITORY_CHANNEL_ID`, and writes the file back with 4-space indentation.
+  4. Replies "Configuración actualizada. Los registros de auditoría van a ir a #channel" (ephemeral).
+- **DB effects:** none. Only `config.json` changes.
+- **Related files:** `utils/auditHelper.js` and every file in `events/auditored/` read `AUDITORY_CHANNEL_ID`. **A restart is required (verified).** Those modules hold `require('../config.json')`, which is one shared, cached object for the whole process. This command does not touch that object: it parses a fresh copy with `JSON.parse(fs.readFileSync(...))`, edits the copy and writes it to disk. Until the bot restarts, audit embeds keep going to the old channel, and the old channel also stays excluded from message logging.
+
+### `/set_tickets_config`
+
+- **File:** `commands/utility/setTicketsConfig.js`
+- **Usage:** `/set_tickets_config categoria:<category>`.
+- **Options:** `categoria` (channel, required). It must be a category channel.
+- **Permission:** **none enforced.** Any member can run it and post the ticket panel.
+- **Behavior:**
+  1. Rejects anything that is not a `GuildCategory` ("Debes seleccionar una categoría válida.").
+  2. Sets `TICKETS_CATEGORY_ID` on the cached config object, so tickets use the category immediately (until restart). It then writes `config.json` to the wrong path (see ISSUES); the write normally succeeds there, so nothing is logged. `config.json` in the repository has no `TICKETS_CATEGORY_ID`, so after every restart tickets are created outside any category until the command is run again.
+  3. Posts an embed (title "Abrir un ticket") with a select menu in the channel where the command was run. The menu has customId `ticket_types` and four options:
+
+     | Label | Value | Emoji |
+     | --- | --- | --- |
+     | Ayuda/Dudas | `ticket_doubt` | HelperBadge |
+     | Reportes | `ticket_report` | TP_Report |
+     | Bugs y fallos | `ticket_bug` | TP_BugHunterLvl2 |
+     | Soporte de apelación | `ticket_appeal` | STAFF_retirado |
+
+  4. Replies "🏓 Configuración actualizada!" and logs the action to the console.
+- **DB effects:** none.
+- **Related events:** see the ticket system section.
+
+### `/setwelcome`
+
+- **File:** `commands/utility/setwelcome.js`
+- **Usage:** `/setwelcome canal:<channel ID> mensaje:<text> [imagen:<true|false>]`, or the prefix form `<prefix>setwelcome canal:<id> mensaje:<text> imagen:true`.
+- **Options:**
+  - `canal` (string, required): a channel ID typed as text, not a channel picker.
+  - `mensaje` (string, required): the welcome text. `{usuario}` becomes a mention of the new member.
+  - `imagen` (boolean, optional): if true, the member's avatar is the embed thumbnail.
+- **Permission:** **none enforced.**
+- **Behavior:** upserts the Welcome document for the guild (`guildId`), overwriting `channelId`, `message` and `image` (an omitted `imagen` is stored as `null`, which turns the thumbnail off; see Resolved questions), then replies "✅ Mensaje de bienvenida configurado correctamente.". Nothing is validated. The channel ID is not checked for existence or for bot permissions.
+- **DB effects:** upsert into the `welcomes` collection, keyed by `guildId`.
+- **Related events:** `events/guildMemberAdd.js` reads the document when a member joins.
+- **Missing:** there is no way to disable the welcome message. Running the command again only changes it.
+
+## AFK system
+
+**Files:** `commands/utility/afk.js`, `services/afkService.js`, `models/afkSchema.js`, `events/messageCreate.js`, and `index.js` (startup load).
+
+**Flow:**
+
+1. At startup, `index.js` calls `afkService.load()` before logging in. This loads every AFK document into an in-memory `Map` keyed by user ID.
+2. `/afk` calls `afkService.set()`. The database is written first, then the cache.
+3. On every message (`events/messageCreate.js`):
+   - If the author is AFK, the state is cleared (database and cache). The bot replies "Estado AFK eliminado" with the stored reason.
+   - For each mentioned non-bot user who is AFK, the bot replies "Usuario AFK" with the minutes since the state was set and the reason. The author's own mention is skipped.
+4. Reads on the message path use only the cache, so there is no database query per message.
+
+**Known behavior:**
+
+- If `load()` fails at startup, the cache stays empty. AFK users stored in the database are then not shown as AFK, and their state is not cleared when they write, until they run `/afk` again. See ISSUES.
+- The cache is only a mirror. Changes made directly in the database are not seen until restart.
+
+## Welcome system
+
+**Files:** `commands/utility/setwelcome.js`, `models/welcomeSchema.js`, `events/guildMemberAdd.js`.
+
+1. An admin runs `/setwelcome` (no permission check; see ISSUES).
+2. The Welcome document for the guild is upserted.
+3. When a member joins, `guildMemberAdd.js`:
+   - loads the document by `guildId` and returns if there is none;
+   - finds the channel in the guild cache and returns if it is missing;
+   - replaces the first `{usuario}` with a mention;
+   - sends `<@member>` plus an embed titled "🎉 ¡Bienvenido!" with the message and, if `image` is true, the member's avatar as thumbnail.
+
+Nothing is logged when the channel is missing. The welcome message is silently skipped.
+
+## Ticket system
+
+The ticket system is split across four files:
+
+| Piece | File | Role |
+| --- | --- | --- |
+| Setup | `commands/utility/setTicketsConfig.js` | Stores the category, posts the panel with the select menu. |
+| Open ticket | `events/selectMenuInteraction.js` | Handles the select menu with values `ticket_<type>`. Creates the channel. |
+| Close and claim | `events/buttonInteraction.js` | Handles the buttons `ticket_close`, `ticket_closeConfirm`, `ticket_closeCancel` and `ticket_claim`. |
+| Config | `config.json` | `TICKETS_CATEGORY_ID` (where channels are created) and `MOD_ROLES` (staff roles). |
+
+**Flow:**
+
+1. A staff member runs `/set_tickets_config categoria:<category>` in the channel where the panel should go. The category ID goes into `TICKETS_CATEGORY_ID` (in memory only, see ISSUES), and the panel is posted.
+2. A member picks a type in the panel. `selectMenuInteraction.js`:
+   - splits the value on `_` and takes the type (`doubt`, `report`, `bug` or `appeal`);
+   - searches the guild channels for an existing channel whose name contains `<type>-<username>`. If one is found, it replies with a link to that channel and creates nothing;
+   - creates the text channel `ticket-<type>-<username>` in `TICKETS_CATEGORY_ID`. Staff roles and the member get view, send and history permissions. `@everyone` is denied `ViewChannel`;
+   - replies ephemerally with a link to the channel, then posts an embed with two buttons: "Reclamar ticket" (`ticket_claim`) and "Cerrar" (`ticket_close`).
+3. Buttons in the ticket:
+   - **Cerrar** (`ticket_close`) asks for confirmation (`ticket_closeConfirm` deletes the channel; `ticket_closeCancel` deletes the confirmation message).
+   - **Reclamar ticket** (`ticket_claim`) is staff only (a `MOD_ROLES` role). Precisely (verified against discord.js `PermissionOverwriteManager.edit`, which merges into the existing overwrite):
+     1. It upserts a member overwrite for the claimer with `SendMessages` allowed.
+     2. For each ID in `MOD_ROLES` it edits that role's overwrite so `SendMessages` moves to deny. The other bits from ticket creation (`ViewChannel`, `ReadMessageHistory`, `AddReactions`, ...) stay allowed, so other staff can still see, read and react, but not write. IDs that discord.js cannot resolve to a cached role throw "not a User nor a Role" and are collected and logged.
+     3. It replaces the buttons with a disabled "Reclamado por <name>!" label plus the close button.
+     The claimer keeps writing because the member overwrite is applied after role overwrites. The ticket opener keeps its own member allow from creation. Staff with `Administrator` (and the guild owner) are not affected. There is no "unclaim": other staff can only write again after someone edits the overwrites by hand.
+
+**Notes:**
+
+- The duplicate check matches by substring of the channel name and runs across the whole guild (cache only), not only the ticket category. The created name is `ticket-<type>-<username>`; the check lowercases the cached channel name and the username before comparing. Current Discord usernames are already lowercase `a-z 0-9 _ .`, so the match normally works, but a short username is a substring of longer ones (`ana` matches `ticket-doubt-anabel` and is refused). Needs runtime check: whether Discord's channel-name normalization changes `.` or legacy (non-migrated) usernames, which would make the user's own ticket undetectable and allow duplicates.
+- Ticket channels are deleted without a transcript.
+
+## Reports
+
+`/report` posts to one hardcoded channel, not to the report channel configured in `config.json`. Anyone can use it, the confirmation is public, and there is no cooldown. See the `/report` section for details.
+
+## Audit channel config
+
+- `/set_auditory_channel` writes `AUDITORY_CHANNEL_ID` in `config.json`.
+- `utils/auditHelper.js` and `events/auditored/*` read the value. If the channel does not exist, `auditHelper` logs an error and sends nothing.
+- The command only validates the bot's own permissions in the chosen channel. There is no check on who runs it.
+
+## Data models
+
+### `afkSchema.js`: collection `afks`
+
+| Field | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `userId` | String | yes, unique | none | Discord user ID of the AFK member. |
+| `reason` | String | no | `"Sin razón"`, max 300 | Reason given with `/afk`. |
+| `timestamp` | Date | no | `Date.now` | When the AFK state was last set. |
+
+### `welcomeSchema.js`: collection `welcomes`
+
+| Field | Type | Required | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `guildId` | String | yes | none | Guild ID. Not declared unique. |
+| `channelId` | String | yes | none | Channel where welcomes are posted, as typed. |
+| `message` | String | yes | none | Welcome text, with `{usuario}` placeholder. |
+| `image` | Boolean | no | `false` | If true, use the member's avatar as thumbnail. |
+
+### `messageSchema.js`: collection `messages`
+
+Used by the audit system, not by the utility commands. Stores a copy of guild messages (all fields are String, none required, no defaults, no indexes declared).
+
+| Field | Meaning |
+| --- | --- |
+| `messageID` | Discord message ID. Lookup key. |
+| `content` | Message text as sent. |
+| `authorID`, `authorTag` | Author's user ID and tag at the time. |
+| `channelID`, `channelName` | Channel ID and name at the time. |
+| `guildID` | Guild ID. |
+
+Written by `events/auditored/messageCreate.js` for every non-bot message outside the audit channel. It keeps at most about 50,000 documents. The pruning check runs on about 2% of messages. Read by `messageUpdate.js` and `messageDelete.js`, and deleted by `messageBulkDelete.js`. Because `Partials.Message` is not enabled, discord.js emits those three events only for messages that are still in its in-memory cache (messages seen since the last start), so a stored copy is never used for a message from before a restart. See `docs/audit-logs.md`.
+
+## Prefix mode (`utils/interactionCompat.js`)
+
+Commands that define only `execute` get an automatic prefix handler.
+
+- Arguments are `key:value` pairs. Keys are matched case-insensitively.
+- A positional token fills the first unused option.
+- A free-text last string option absorbs the leftover words. `<prefix>afk estoy comiendo` works without quotes.
+- Values of type boolean accept `true/false`, `si/no`, `1/0` and similar words.
+- Channel and user options are resolved from the cache. An uncached channel becomes a placeholder object, which can break commands that call methods on it (see `/say` and `/set_auditory_channel`).
+- Ephemeral flags are dropped, so every reply is public in prefix mode.
+- Errors show the usage line.
+
+`/ping` and `/help` are exceptions: `/ping` defines its own `executeMessage`, and `/help` uses the shim but does not read options.
+
+## Missing / suggested
+
+- **Permissions:** add `.setDefaultMemberPermissions(...)` or an explicit `isStaff()` check (from `utils/permissions.js`) to `/set_auditory_channel`, `/set_tickets_config` and `/setwelcome`. Consider `/say` the same way.
+- **Help list:** `/help` is hardcoded and omits `/help`, `/say`, `/setwelcome`, `/set_tickets_config`, `/set_auditory_channel`, and several moderation commands (`/ban`, `/kick`, `/unlock`, `/removewarn`, `/seejail`, `/jailhistory`). Generating it from `client.commands` would keep it current.
+- **Report channel:** use `REPORT_CHANNEL_ID` from `config.json` instead of the hardcoded ID, and remove the hardcoded user mention.
+- **Welcome:** add a way to disable or delete the welcome config. Validate the channel ID. Use `replaceAll` for `{usuario}`, or a regex with the `g` flag.
+- **Ticket config persistence:** fix the write path in `setTicketsConfig.js` (use `path.join(__dirname, '..', '..', 'config.json')`, as `setAuditoryChannel.js` does).
+- **Audit message store:** add a unique index on `messageID` (or drop the duplicate-code handling), and add a retention policy or TTL index. Storing full content of every message is also a privacy question.
+- **Say:** filter mentions (`allowedMentions: { parse: [] }`) and log who used it.
+- **Reports:** add a cooldown and an ephemeral confirmation.
+
+## ISSUES
+
+Found while reading. Nothing was changed.
+
+1. `commands/utility/setTicketsConfig.js:37` writes to `'../../config.json'`, which Node resolves against `process.cwd()`, not against the file. When the bot is started with `node index.js` from the repository root, the target is `<repo>/../../config.json`, i.e. a `config.json` in the folder two levels above the repository (the folder that contains `proyectos/`). That folder exists, so the write usually **succeeds**: it silently creates or overwrites a copy of the whole bot config (all IDs) outside the repository, and nothing is logged. Only if that folder is not writable is the error logged and swallowed; the success reply is sent either way.
+2. `commands/utility/setTicketsConfig.js:31-32` mutates the cached config object and serializes that object. The project `config.json` is never updated, so the category is lost on restart. If the path were fixed as-is, the write would also revert any `AUDITORY_CHANNEL_ID` set by `/set_auditory_channel` since startup, because the cached object still holds the old value.
+3. `commands/utility/setTicketsConfig.js:24` uses `|` where `||` was meant. It does not short-circuit, so `category.type` is read even when `category` is null (only possible in theory, since the option is required).
+4. `commands/utility/setTicketsConfig.js:111` does not await or catch `channel.send`.
+5. `commands/utility/setTicketsConfig.js:10`: the description says "Estable" (should be "Establece").
+6. `commands/utility/setAuditoryChannel.js:20-41` and `setTicketsConfig.js:20`, `setwelcome.js:20`: no check on the caller. Any member can change the audit channel, the ticket category (and post the panel) and the welcome config.
+7. `commands/utility/setAuditoryChannel.js:33-35` writes `config.json`, but the running process keeps its cached copy (used by `utils/auditHelper.js:12` and `events/auditored/*`), so the change is not seen until restart (verified: the command edits a separate `JSON.parse` copy, not the cached `require` object).
+8. `commands/utility/report.js:14` uses a hardcoded channel ID that differs from `REPORT_CHANNEL_ID` in `config.json`, which is never read. The mentioned user ID at line 28 is also hardcoded (it matches `OWNER_ID` today).
+9. `commands/utility/report.js:14` reads `interaction.guild` with no guard. Not reachable today: slash commands are registered per guild only, and the client has no `DirectMessages` intent, so prefix messages from DMs never arrive. It would throw if either of those changed.
+10. `commands/utility/report.js:28-29` does not await or catch the send, and the public confirmation is sent even if the send fails.
+11. `commands/utility/say.js:29-36`: staff check uses `MOD_ROLES` only. Owner status is not checked, and `utils/permissions.js` is not used. The command is visible to all members.
+12. `commands/utility/say.js:45` sends the text with no mention filtering, so staff can ping `@everyone` from the bot. It also does not await or catch the send.
+13. `commands/utility/say.js:25`: `interaction.member` is null in DMs, so `member.roles` would throw. Not reachable today, for the same reason as item 9.
+14. `commands/utility/say.js:38`: in prefix mode an uncached channel is a plain object without `isSendable`, which throws. The user gets a generic error.
+15. `commands/utility/botinfo.js:20`: the fallback `'Desconocido'` is wrapped in `<@...>`, which renders as an invalid mention.
+16. `commands/utility/botinfo.js:11`: shows the global prefix only, not the guild's prefix from `/setprefix`.
+17. `commands/utility/botinfo.js:27`: `setStyle(5)` uses a magic number instead of `ButtonStyle.Link`.
+18. `commands/utility/help.js:17-20`: the command list is hardcoded and incomplete.
+19. `commands/utility/help.js:24`: `ephemeral` is ignored in prefix mode.
+20. `commands/utility/setwelcome.js:21`: `canal` is a free-text ID with no validation. A wrong ID is saved and fails silently later.
+21. `models/welcomeSchema.js:4`: `guildId` has no unique index. Two concurrent `/setwelcome` runs could create duplicate documents.
+22. `events/guildMemberAdd.js:13`: `.replace('{usuario}', ...)` replaces only the first occurrence.
+23. `services/afkService.js:5-15`: `load()` clears the cache first. If the database is unavailable at startup, AFK users stored in the database are not restored and their state is not cleared on their next message.
+24. `services/afkService.js:32` and `36-37`: the cache and database can diverge if a write fails midway, and two messages from the same AFK user can both produce "Estado AFK eliminado". Minor.
+25. `models/messageSchema.js` and `events/auditored/messageCreate.js:17-25`: the full content of every guild message is stored. There is no TTL or retention beyond the approximate 50,000-document cap.
+26. `events/auditored/messageCreate.js:28`: codes 11000/11001 are handled, but no unique index on `messageID` is declared in the schema or anywhere in the code (no `createIndex`/`index()` call references it), so mongoose never creates one and the branch is dead code. Needs runtime check: whether someone created such an index by hand in the live database (`db.messages.getIndexes()`).
+27. `events/auditored/messageCreate.js:34-41`: pruning runs on a random 2% of messages, so the cap is approximate.
+28. Cross-area, for the ticket owner: `events/selectMenuInteraction.js:22-24` detects an existing ticket by substring match on the channel name across the whole guild. A user named `a` could match another user's ticket. `:34` creates the channel with an undefined parent if the category is not configured. `:72-106` has no `.catch`, and the reply comes after `guild.channels.create` without a defer, so a slow creation can exceed Discord's 3 s limit.
+29. Cross-area: `events/buttonInteraction.js:84` logs a warning on every claim, even when the list is empty. `:48` deletes the channel without awaiting, and anyone who can see the ticket can close it.
+
+## Resolved questions
+
+Checked against the code and the installed packages (discord.js 14.27.0, mongoose 8.24.4).
+
+- `commands/utility/setwelcome.js:25-29`, omitted `imagen`: **the stored flag is reset, not kept.** `getBoolean()` returns `null` (not `undefined`) for a missing option, in discord.js and in the prefix layer alike. Mongoose only drops `undefined` keys; casting the update gives `$set: { image: null, ... }`. So running `/setwelcome` without `imagen` turns the avatar thumbnail off (null is falsy in `guildMemberAdd.js`).
+- `commands/utility/setAuditoryChannel.js`: **a restart is required.** See item 7.
+- `commands/utility/say.js:38`: `isSendable()` exists on `BaseChannel` in the installed discord.js 14.27.0. It only fails on the plain placeholder object that the prefix layer creates for an uncached channel ID (item 14).
+- `commands/utility/report.js:14`: the code posts to a hardcoded channel, and `REPORT_CHANNEL_ID` in `config.json` holds a different ID that nothing reads (verified by search). Which one is intended is an **owner decision**; the fix in either case is to read the ID from `config.json`.
+- `commands/utility/setTicketsConfig.js:37`: the write target is `<cwd>/../../config.json` (see item 1). The intended target is clearly the project file, as in `setAuditoryChannel.js`.
+- `models/messageSchema.js`: no unique index on `messageID` exists in the code. Needs runtime check for a manually created index in the live database (item 26).
+
+## Summary for the docs index
+
+- Nine utility commands in `commands/utility/`: AFK, ping, help, botinfo, report, say, plus three staff-config commands (`set_auditory_channel`, `set_tickets_config`, `setwelcome`) that do not check permissions.
+- AFK state lives in memory and in the `afks` collection. It is loaded at startup and cleared when the user writes next.
+- Welcome config lives in the `welcomes` collection and is read by `guildMemberAdd`.
+- Tickets are set up with `/set_tickets_config`, opened from a select menu, and handled by the button and select-menu listeners.
+- The audit channel is set in `config.json`, and the audit log stores every message in the `messages` collection.

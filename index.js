@@ -1,5 +1,12 @@
+/**
+ * @file Entry point of the calzbot Discord bot (run with "node index.js"; there is no npm start script).
+ * It validates the required environment variables, loads commands from commands/<folder>/*.js,
+ * attaches event listeners through handlers/eventHandler.js, connects to MongoDB, and logs the
+ * Discord client in. Once the client is ready it registers the slash commands in the guild GUILD_ID.
+ */
 require('dotenv').config();
 
+/* Environment variables that must be set (see docs/configuration.md). A value that starts with "replace_with_" counts as missing (placeholder still in .env). Missing values throw synchronously before anything connects. */
 const requiredEnvVars = ['DISCORD_TOKEN', 'MONGO_URI', 'YOUTUBE_API_KEY'];
 const missingEnvVars = requiredEnvVars.filter(name =>
     !process.env[name] || process.env[name].startsWith('replace_with_')
@@ -9,24 +16,30 @@ if (missingEnvVars.length) {
 }
 
 const { Client, GatewayIntentBits, Collection, EmbedBuilder } = require('discord.js');
+/* Builders and REST helper used to turn command definitions into the JSON that Discord expects. */
 const { SlashCommandBuilder } = require('@discordjs/builders');
 const { REST } = require('@discordjs/rest');
+/* discord-api-types is not listed in package.json; it is installed as a dependency of discord.js. */
 const { Routes } = require('discord-api-types/v10');
 const fs = require('fs');
 const path = require('path');
 const mongoose = require('mongoose');
+/* Runtime config: the keys of config.json plus the two secrets read from the environment. This object is a snapshot taken at startup; later edits to config.json are not seen here until restart. */
 const config = {
     ...require('./config.json'),
     TOKEN: process.env.DISCORD_TOKEN,
     MONGO_URI: process.env.MONGO_URI
 };
 
+/* Event loader and service modules. The services keep in-memory caches that are filled from MongoDB by load() inside connectMongo(). */
 const loadEvents = require('./handlers/eventHandler.js');
 const prefixService = require('./services/prefixService.js');
 const afkService = require('./services/afkService.js');
 const { createMessageHandler } = require('./utils/interactionCompat.js');
+/* Imported for the commented-out partials option below. Not used at the moment. */
 const { Partials } = require('discord.js');
 
+/* Discord gateway client. Only the intents listed are requested. See the comment inside about the privileged MessageContent intent. */
 const client = new Client({
     // MessageContent es privilegiado: sin el, message.content llega vacio y
     // los comandos por prefijo no se pueden detectar. Habilitalo en el Developer Portal.
@@ -39,11 +52,13 @@ const client = new Client({
     //partials: [Partials.Message]
 });
 
+/* Command registry keyed by command name (data.name). It is filled by the loop below. "commands" collects the JSON payloads that are sent to Discord for slash command registration. */
 client.commands = new Collection();
 const commands = [];
 const commandsPath = path.join(__dirname, 'commands');
 const commandFolders = fs.readdirSync(commandsPath);
 
+/* Scan commands/<folder>/*.js. Top-level entries that are not directories are skipped. A file that throws during require() is logged and skipped. */
 for (const folder of commandFolders) {
     const folderPath = path.join(commandsPath, folder);
     if (!fs.statSync(folderPath).isDirectory()) continue;
@@ -61,11 +76,14 @@ for (const folder of commandFolders) {
         }
 
         // Helper para crear data por defecto si hace falta
+        /* Builds a minimal SlashCommandBuilder for commands that do not define data. The description is a placeholder. */
         const defaultData = (name) => new SlashCommandBuilder().setName(name.toLowerCase()).setDescription('Comando generado automáticamente');
 
+        /* Normalized command object. Legacy function exports are wrapped into the same shape as object exports. */
         let command = raw;
 
         // Si el módulo exporta una función (estilo legacy)
+        /* Legacy style: the module exports a plain function called as (fakeMessage, args, client). It is wrapped so it works both as a slash command and as a prefix command. The fake message only exposes author, member, channel, guild, client and reply. Anything else from the Message API is missing. */
         if (typeof raw === 'function') {
             const name = path.basename(file, '.js').toLowerCase();
             command = {
@@ -100,12 +118,14 @@ for (const folder of commandFolders) {
             };
         } else {
             // Asegura que exista data para registro de slash commands
+            /* Object style: make sure the command has data so that it can be registered as a slash command. */
             if (!raw.data) {
                 const name = (raw.name || path.basename(file, '.js')).toLowerCase();
                 raw.data = defaultData(name);
             }
 
             // Si solo tiene executeMessage, crea wrapper para interaction
+            /* executeMessage-only command: wrap it so that slash interactions also run it, with a fake message built from the interaction. */
             if (!raw.execute && typeof raw.executeMessage === 'function') {
                 const messageHandler = raw.executeMessage;
                 raw.execute = async (interaction, client) => {
@@ -130,6 +150,7 @@ for (const folder of commandFolders) {
             }
 
             // Si tiene execute pero no executeMessage, genera uno compatible con prefijo
+            /* execute-only command: build the prefix handler from the interaction logic (see utils/interactionCompat.js). */
             if (!raw.executeMessage && typeof raw.execute === 'function') {
                 raw.executeMessage = createMessageHandler(raw);
             }
@@ -139,6 +160,7 @@ for (const folder of commandFolders) {
 
         // Registro final en la colección y en el array de registro REST
         try {
+            /* Register under the name in data (falls back to the file name). A failure here skips only this command. */
             const commandName = command.data && command.data.name ? command.data.name : path.basename(file, '.js').toLowerCase();
             client.commands.set(commandName, command);
             if (command.data && typeof command.data.toJSON === 'function') {
@@ -153,8 +175,10 @@ for (const folder of commandFolders) {
 console.log(`Comandos cargados: ${client.commands.size} -> ${[...client.commands.keys()].join(', ')}`);
 
 // Cargar eventos
+/* Attach every event listener before login so that no early gateway event is missed. See handlers/eventHandler.js. */
 loadEvents(client);
 
+/* 'ready' is the deprecated name of Events.ClientReady ('clientReady') in discord.js 14.27: it still fires, with a one-time DeprecationWarning, but will not in v15. Runs once when the gateway is ready. It posts an "online" embed to LOG_CHANNEL_ID, sets the presence, and registers the slash commands. The registration call replaces the whole command set of the guild GUILD_ID, so commands that were removed from the code disappear from that guild on the next start. Global commands are not touched. */
 client.once('ready', async () => {
     console.log(`✅ Bot iniciado como ${client.user.tag}`);
     const logChannel = client.channels.cache.get(config.LOG_CHANNEL_ID);
@@ -164,6 +188,7 @@ client.once('ready', async () => {
             .setTitle("✅ Bot Encendido")
             .setDescription(`**Funcionando correctamente**\n📌 **Cargados:** ${client.commands.size} comandos\n📶 **Ping:** ${client.ws.ping}ms`)
             .setTimestamp(); 
+        /* The promise is not awaited and has no catch. A failed send becomes an unhandled promise rejection. */
         logChannel.send({ embeds: [embed] });
     }
     client.user.setPresence({
@@ -171,6 +196,7 @@ client.once('ready', async () => {
         status: 'dnd' // Opciones: 'online', 'idle', 'dnd' (No molestar), 'invisible'
     });
     
+    /* REST client for API v10. Guild-scoped commands (used here) show up almost immediately. Global commands can take up to an hour to propagate. */
     const rest = new REST({ version: '10' }).setToken(config.TOKEN);
     const guildId = config.GUILD_ID;
 
@@ -189,11 +215,22 @@ client.once('ready', async () => {
 
 // Conectar a MongoDB antes de iniciar sesión: los servicios de economía
 // requieren transacciones, así que no tiene sentido aceptar comandos sin base de datos.
+/**
+ * Connects to MongoDB, checks whether the deployment supports transactions, loads the prefix and
+ * AFK caches, and then logs the Discord client in.
+ * A failed MongoDB connection is logged but does NOT stop startup: the bot logs in and continues
+ * without a database (see the comment in the transactions block for the consequences).
+ * @returns {Promise<void>}
+ * @throws Does not throw for database errors. Errors from client.login() reject the returned promise,
+ * which nobody awaits (see the last line of this file).
+ */
 async function connectMongo() {
     try {
+        /* Fail after 10 s if no server answers. The error is caught below, so startup continues without a database. */
         await mongoose.connect(config.MONGO_URI, { serverSelectionTimeoutMS: 10000 });
         console.log('✅ Conectado a MongoDB');
 
+        /* hello reports setName for replica sets and msg "isdbgrid" for sharded clusters (mongos). A standalone server matches neither, and it cannot run the multi-document transactions used by the economy and betting services. */
         const hello = await mongoose.connection.db.admin().command({ hello: 1 });
         const supportsTransactions = Boolean(hello.setName) || hello.msg === 'isdbgrid';
         if (supportsTransactions) {
@@ -205,10 +242,12 @@ async function connectMongo() {
         console.error('❌ Error al conectar a MongoDB:', err.message);
     }
 
+    /* Load the per-guild prefixes stored in MongoDB. If the database is down the defaults from config.json are used. */
     await prefixService.load();
     console.log(`Prefijos por defecto: ${prefixService.defaultPrefixes().join(', ')}`);
     await afkService.load();
     await client.login(config.TOKEN);
 }
 
+/* Start the bot. The promise is not awaited. MongoDB failures are logged and startup continues; a client.login() failure (for example an invalid token) is an unhandled rejection, which terminates the process on Node 15+. */
 connectMongo();

@@ -1,4 +1,11 @@
 {
+  "scripts": {
+    "start": "node index.js",
+    "check:syntax": "node scripts/ci/check-syntax.js",
+    "check:files": "node scripts/ci/check-forbidden-files.js",
+    "test:smoke": "node scripts/ci/smoke-test.js",
+    "ci": "npm run check:syntax && npm run check:files && npm run test:smoke"
+  },
   "dependencies": {
     "@discordjs/builders": "^1.14.1",
     "@discordjs/rest": "^2.6.3",

@@ -1,6 +1,23 @@
+/**
+ * @file Maps economy and betting error codes to user-facing Spanish messages.
+ *
+ * Every economy command passes its caught error through describeError(). Known EconomyError
+ * codes get a fixed message; a transaction-support problem gets a configuration hint; anything
+ * else is logged to the console and answered with a generic message so internals never leak.
+ */
 const { isTransactionsUnsupported } = require('../services/economyService');
 const { formatRemaining } = require('./format');
 
+/**
+ * Error code to user-facing message. A value is either a string, or a function that receives the
+ * EconomyError and interpolates its details (availableAt, balance). Codes not listed here fall
+ * through to the generic message in describeError.
+ *
+ * The length limits written in the texts (50, 200, 1000, 300 characters, 2 to 5 outcomes) are
+ * typed by hand and must be kept in sync with BET in services/betService.js and with the
+ * builder options in commands/economy/bet.js. They are not generated from those constants.
+ * @type {Object<string, string|function(Error): string>}
+ */
 const MESSAGES = {
     work_cooldown: details => `Ya trabajaste por hoy. Volves a poder cobrar en **${formatRemaining(details.availableAt)}**.`,
     steal_cooldown: details => `Ya intentaste robar. Volves a poder intentarlo en **${formatRemaining(details.availableAt)}**.`,
@@ -36,7 +53,13 @@ const MESSAGES = {
     credit_failed: 'No se pudieron acreditar las monedas en la cuenta del receptor. Intentá de nuevo en un momento.'
 };
 
+/**
+ * Returns the text to show a user for a failed economy or betting command.
+ * @param {Error & {code?: string}} err - The error caught by the command.
+ * @returns {string} Message to send, prefixed by the caller with a cross mark.
+ */
 function describeError(err) {
+    /* Configuration problem, reported explicitly instead of as a generic error. */
     if (isTransactionsUnsupported(err)) {
         return 'La base de datos no soporta transacciones. Verificá que el servidor de MongoDB sea un replica set o una configuracion sharded.';
     }
