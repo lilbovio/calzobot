@@ -4,8 +4,9 @@
  *
  * Usage: /set_tickets_config categoria:<category>. The prefix form also works through the compatibility layer.
  *
- * Permissions: none enforced. There are no default member permissions and no staff check, so any
- * member can run it and post the panel. The bot needs permission to send messages in that channel.
+ * Permissions: Manage Server (canManageGuild). Default member permissions are set to Manage Server, and execute()
+ * checks it again because server admins can change default member permissions in Discord's integration settings. The bot needs permission to send messages
+ * in that channel.
  *
  * Behavior:
  *   1. Rejects anything that is not a category channel.
@@ -24,7 +25,8 @@
  */
 const { SlashCommandBuilder, EmbedBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, ActionRowBuilder
  } = require('@discordjs/builders');
-const { ChannelType } = require('discord.js');
+const { ChannelType, PermissionFlagsBits } = require('discord.js');
+const { canManageGuild } = require('../../utils/permissions');
 
 const fs = require('fs');
 
@@ -37,7 +39,8 @@ module.exports = {
             option.setName("categoria")
                 .setDescription("Categoria donde se crearan los tickets.")
                 .setRequired(true)
-        ),
+        )
+        .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
     
     /**
      * Runs /set_tickets_config: stores the category, posts the ticket panel, and confirms.
@@ -50,6 +53,11 @@ module.exports = {
     * @param {import('discord.js').CommandInteraction} interaction
     */
     async execute(interaction) {
+        /* Server configuration needs Manage Server (or the owner). Checked here as well as by Discord (and by the prefix guard in utils/interactionCompat.js), because server admins can change default member permissions. */
+        if (!canManageGuild(interaction)) {
+            return interaction.reply({ content: '❌ No tienes permisos para usar este comando.', flags: [64] });
+        }
+
         /* The panel is posted in the channel where the command was run, not in the chosen category. */
         const channel = interaction.channel;
         const category = interaction.options.getChannel("categoria");

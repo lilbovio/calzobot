@@ -2,7 +2,7 @@
  * @file /seewarns - Lists all warnings stored for a user in this guild as an embed.
  *
  * Usage: /seewarns usuario:<user>
- * Permission: any member holding a role listed in config.MOD_ROLES (checked in code).
+ * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff).
  * Reply: the list is public (not ephemeral); the "no warnings" reply is ephemeral.
  *
  * Read-only. The numbers shown (1, 2, ...) are positions in the unsorted query result; /removewarn uses
@@ -10,7 +10,7 @@
  */
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Warn = require('../../models/warnSchema');
-const config = require('../../config.json');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -31,7 +31,7 @@ module.exports = {
      */
     async execute(interaction) {
         const user = interaction.options.getUser('usuario');
-        if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
+        if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
             }
 

@@ -2,7 +2,7 @@
  * @file /removewarn - Deletes one warning (by its position) from a user's warn list.
  *
  * Usage: /removewarn usuario:<user> numero:<integer>
- * Permission: any member holding a role listed in config.MOD_ROLES (checked in code).
+ * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff).
  *             No Discord default member permission is set.
  *
  * Behavior: fetches all Warns documents for the user in this guild, picks the one at position
@@ -14,7 +14,7 @@
  */
 const { SlashCommandBuilder } = require('@discordjs/builders');
 const WarnSchema = require('../../models/warnSchema');
-const config = require('../../config.json');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -42,11 +42,8 @@ module.exports = {
         const warnIndex = interaction.options.getInteger('numero') - 1;
 
         // Permisos
-        if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
-            /*
-             * Denial reply is NOT ephemeral (other moderation commands use ephemeral: true here).
-             */
-            return interaction.reply({ content: "❌ No tienes permisos para usar este comando." });
+        if (!isStaff(interaction)) {
+            return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
         }
 
         /* Unsorted query; array order defines the warn numbers. Full documents are logged to the console. */

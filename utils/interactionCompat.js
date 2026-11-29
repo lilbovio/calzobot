@@ -3,9 +3,16 @@
  * This file lets the same command run from a normal chat message such as "c!ban @user reason:...". It parses the text
  * after the command name into the options declared in the command's slash definition, validates them the way Discord
  * would, and builds an object that behaves like a ChatInputCommandInteraction. Used by index.js (createMessageHandler)
- * for commands that only define execute(). Commands that define executeMessage() bypass this file.
+ * for commands that only define execute(). Commands that define executeMessage() bypass this file, and with it the
+ * permission guard described below.
+ *
+ * Permission guard: Discord applies setDefaultMemberPermissions only to slash commands. Before execute() runs, the handler
+ * created by createMessageHandler checks the command's default member permissions (hasDefaultMemberPermissions in
+ * utils/permissions.js). A member who lacks them gets the denial message and the command does not run.
  */
-/* Discord ApplicationCommandOptionType codes. They are copied as constants so that this file does not need discord.js. */
+const { hasDefaultMemberPermissions } = require('./permissions');
+
+/* Discord ApplicationCommandOptionType codes. They are copied as constants so that this file does not import discord.js directly (utils/permissions.js does). */
 const SUB_COMMAND_GROUP = 1;
 const SUB_COMMAND = 2;
 const STRING = 3;
@@ -377,7 +384,9 @@ function buildMessageInteraction(message, args = [], command, prefix = '/') {
 
 /**
  * Creates a prefix-message handler for a command that defines only execute(interaction, client).
- * The handler builds the interaction stub, sends the error and usage text when parsing fails, and otherwise runs execute().
+ * The handler first checks the command's default member permissions (see hasDefaultMemberPermissions) and replies with the
+ * denial message without running execute() when the member lacks them. Then it builds the interaction stub, sends the
+ * error and usage text when parsing fails, and otherwise runs execute().
  * The prefix in the usage text is the first prefix for the guild (see prefixService).
  * @param {object} command Command object with an execute() function.
  * @returns {(message: import('discord.js').Message, args: string[], client?: object) => Promise<void>} Handler for messages.
@@ -386,6 +395,12 @@ function buildMessageInteraction(message, args = [], command, prefix = '/') {
 function createMessageHandler(command) {
     return async function executeMessage(message, args, client) {
         const data = commandData(command);
+        /* Same check that Discord applies to slash commands through setDefaultMemberPermissions. Without it, prefix mode lets anyone run a command hidden from them in slash mode. */
+        if (!hasDefaultMemberPermissions(message.member, command)) {
+            await message.reply('❌ No tienes permisos para usar este comando.').catch(() => {});
+            return;
+        }
+
         /* Required inside the function, not at the top of the file. There is no circular dependency to avoid: prefixService only requires its model and config.json. Node caches modules, so this returns the same instance index.js loaded; a top-level require would behave the same. */
         const prefixService = require('../services/prefixService');
         const guildPrefix = data ? prefixService.getPrefixes(message.guild?.id)[0] : null;

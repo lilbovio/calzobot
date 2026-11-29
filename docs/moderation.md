@@ -16,7 +16,7 @@ Placeholders used below: `<JAIL_ROLE_ID>`, `<PERSISTENT_ROLE_ID>`, `<LOG_CHANNEL
 
 Moderation is built from three layers:
 
-1. **Commands**: slash commands (and text-prefix invocation through `utils/interactionCompat.js`). Most commands are gated by the `MOD_ROLES` list in `config.json`; ban, kick and jail are gated by Discord permissions instead.
+1. **Commands**: slash commands (and text-prefix invocation through `utils/interactionCompat.js`). Most commands are gated by staff status (the owner, or a role in the `MOD_ROLES` list in `config.json`, checked with `isStaff`). Ban and kick are gated by Discord permissions instead. `/jail` requires both staff status and Discord's Moderate Members permission.
 2. **Persistence**: three MongoDB models (`Jail`, `Warns`, `Prefix`).
 3. **Timers**: jail release is scheduled with `setTimeout` in memory. Temporary bans use the same mechanism. Neither survives a restart.
 
@@ -25,7 +25,7 @@ Two permission models coexist:
 | Model | Used by | How it is checked |
 |---|---|---|
 | Discord permissions | `/ban`, `/kick`, `/jail`, `/lock`, `/unlock` | `PermissionFlagsBits` via `setDefaultMemberPermissions` (builder), plus an in-code `permissions.has` check for `/ban` and `/kick` |
-| Bot staff roles | `/free`, `/jailhistory`, `/lock`, `/unlock`, `/removewarn`, `/seejail`, `/seewarns`, `/warn`, `/setprefix` | Member has a role in `config.MOD_ROLES`. `/setprefix` uses `isStaff()` from `utils/permissions.js`, which also accepts `OWNER_ID` |
+| Bot staff roles | `/jail`, `/free`, `/jailhistory`, `/lock`, `/unlock`, `/removewarn`, `/seejail`, `/seewarns`, `/warn`, `/setprefix` | `isStaff()` from `utils/permissions.js`: the owner (`OWNER_ID`) or a member with a role in `config.MOD_ROLES`. Checked in `execute()` |
 
 `/setprefix` is the only command that accepts the bot owner without a role.
 
@@ -37,20 +37,20 @@ Two permission models coexist:
 |---|---|---|---|
 | `/ban` | `/ban usuario [razon] [tiempo] [borrar_mensajes]` | Discord *Ban Members* | Bans a cached member. Optional duration (auto-unban in memory). Optional message cleanup (see caveat). |
 | `/kick` | `/kick usuario [razon] [borrar_mensajes]` | Discord *Kick Members* | Kicks a cached member. Optionally deletes up to N of their messages in the current channel. |
-| `/jail` | `/jail usuario tiempo [razon]` | Discord *Moderate Members* | Strips roles, gives the jail role, saves old roles, schedules automatic release. |
-| `/free` | `/free usuario` | MOD_ROLES | Releases a jailed user now and restores their roles. |
-| `/seejail` | `/seejail usuario` | MOD_ROLES | Shows remaining jail time, reason and `timesJailed` (ephemeral). |
-| `/jailhistory` | `/jailhistory usuario` | MOD_ROLES | Lists Jail records for a user. In practice at most one entry (see section 4). |
-| `/warn` | `/warn usuario razon` | MOD_ROLES | Records a warning, posts it in the channel, DMs the user. |
-| `/seewarns` | `/seewarns usuario` | MOD_ROLES | Lists all warnings for a user (public embed). |
-| `/removewarn` | `/removewarn usuario numero` | MOD_ROLES | Deletes the warning at position `numero` (1-based). |
-| `/lock` | `/lock` | Discord *Manage Channels* + MOD_ROLES | Denies `SendMessages` for `@everyone` in the current channel. |
-| `/unlock` | `/unlock` | Discord *Manage Channels* + MOD_ROLES | Allows `SendMessages` for `@everyone` in the current channel. |
+| `/jail` | `/jail usuario tiempo [razon]` | Staff + Discord *Moderate Members* | Strips roles, gives the jail role, saves old roles, schedules automatic release. |
+| `/free` | `/free usuario` | Staff (`isStaff`) | Releases a jailed user now and restores their roles. |
+| `/seejail` | `/seejail usuario` | Staff (`isStaff`) | Shows remaining jail time, reason and `timesJailed` (ephemeral). |
+| `/jailhistory` | `/jailhistory usuario` | Staff (`isStaff`) | Lists Jail records for a user. In practice at most one entry (see section 4). |
+| `/warn` | `/warn usuario razon` | Staff (`isStaff`) | Records a warning, posts it in the channel, DMs the user. |
+| `/seewarns` | `/seewarns usuario` | Staff (`isStaff`) | Lists all warnings for a user (public embed). |
+| `/removewarn` | `/removewarn usuario numero` | Staff (`isStaff`) | Deletes the warning at position `numero` (1-based). |
+| `/lock` | `/lock` | Discord *Manage Channels* + staff | Denies `SendMessages` for `@everyone` in the current channel. |
+| `/unlock` | `/unlock` | Discord *Manage Channels* + staff | Allows `SendMessages` for `@everyone` in the current channel. |
 | `/setprefix` | `/setprefix prefijo` | Staff (`OWNER_ID` or MOD_ROLES) | Sets a per-guild text-command prefix (1-5 characters). |
 
 "Discord *X*" means the builder sets `setDefaultMemberPermissions(X)`. Server admins can override default permissions in the Discord integration settings, so the default is not a hard guarantee.
 
-**Prefix mode ignores default member permissions.** `setDefaultMemberPermissions` is enforced by Discord only for slash commands. The same commands run from a text prefix (`c!jail ...`) go through `utils/interactionCompat.js`, which never checks it. A command whose only gate is the default permission is therefore open to every member in prefix mode. Today that is `/jail` (verified: `jail.js` has no check in code). `/ban` and `/kick` check `member.permissions` in code, and `/lock` and `/unlock` check `MOD_ROLES` in code, so they stay protected.
+**Prefix mode applies default member permissions too.** Discord enforces `setDefaultMemberPermissions` only for slash commands. `utils/interactionCompat.js` now checks the same value before `execute()` runs for prefix commands (`c!jail ...`), so a member without Moderate Members cannot run `/jail` by prefix either. `/jail` also checks staff in `execute()`. `/ban` and `/kick` check `member.permissions` in code. The other moderation commands check staff in code. Commands that define `executeMessage()` (for example `ping`) bypass this check.
 
 ---
 
@@ -103,7 +103,7 @@ Two permission models coexist:
   - `usuario` (required).
   - `tiempo` (required): integer followed by `d`, `h` or `m`. Anything else is rejected. Example: `1d`, `5h`, `30m`.
   - `razon` (optional, default `No especificada`).
-- **Permission:** Discord *Moderate Members* (default member permission only). **`MOD_ROLES` is not checked and there is no role-hierarchy check.** Because prefix mode does not apply default member permissions, any member can jail anyone the bot can manage with `<prefix>jail usuario:@user tiempo:1m`.
+- **Permission:** staff (`isStaff`, checked first in `execute()`: the owner or a `MOD_ROLES` role) **and** Discord *Moderate Members* (default member permission, enforced for slash commands and for prefix commands). There is no role-hierarchy check, so the bot's role position still decides whether `roles.set` works.
 - **Behavior:** see section 5 (the jail system).
 - **DB effects:** creates or updates one `Jail` document.
 - **Logging:** the release is logged to `LOG_CHANNEL_ID`. The jail action itself is not logged anywhere; it only produces the public embed.
@@ -114,7 +114,7 @@ Two permission models coexist:
 ### 3.4 `/free`
 
 - **Usage:** `/free usuario:<user>`
-- **Permission:** `MOD_ROLES`.
+- **Permission:** staff (`isStaff`: the owner or a `MOD_ROLES` role).
 - **Behavior:**
   1. Deletes the user's `Jail` document (`findOneAndDelete`). If none exists: "Este usuario no está en Jail."
   2. If the member is cached: restores `rolesPrevios` with `roles.set` and DMs the user (failure ignored).
@@ -127,17 +127,17 @@ Two permission models coexist:
 ### 3.5 `/seejail`
 
 - **Usage:** `/seejail usuario:<user>`
-- **Permission:** `MOD_ROLES`.
-- **Behavior:** defers an ephemeral reply, reads the `Jail` document and shows: reason, remaining time (`Xd Xh Xm`, or "Ya debería estar libre" if the time has passed), and `timesJailed`.
+- **Permission:** staff (`isStaff`: the owner or a `MOD_ROLES` role).
+- **Behavior:** checks staff, then defers an ephemeral reply, reads the `Jail` document and shows: reason, remaining time (`Xd Xh Xm`, or "Ya debería estar libre" if the time has passed), and `timesJailed`.
 - **DB effects:** read-only.
-- **Bug (verified against discord.js 14.27.0):** the deferral happens before the permission check, so the denial branch calls `reply()` on a deferred interaction. `InteractionResponses.reply()` throws `InteractionAlreadyReplied` locally (no request is sent). `events/interactionCreate.js` catches it and sends an ephemeral generic error with `followUp`, so a non-moderator sees the "thinking" placeholder plus "Ocurrió un error", never the permission message. See section 13.
+- **Fixed for slash commands (H7):** the staff check now runs before `deferReply`, so a non-moderator gets the ephemeral permission message. Before the fix, the deferral came first and `reply()` threw `InteractionAlreadyReplied` (discord.js 14.27.0), which showed a generic error instead. See section 13.
 - **Bug in prefix mode:** the compatibility layer implements `editReply` as `message.edit()` on the **user's** message, which Discord refuses (a bot cannot edit another user's message). For an authorized moderator, `<prefix>seejail` therefore always ends with the generic error reply.
 - **Example:** `/seejail usuario:@user`
 
 ### 3.6 `/jailhistory`
 
 - **Usage:** `/jailhistory usuario:<user>`
-- **Permission:** `MOD_ROLES`.
+- **Permission:** staff (`isStaff`: the owner or a `MOD_ROLES` role).
 - **Behavior:** reads all `Jail` documents for the user in this guild and lists them with their release timestamp (`<t:…:F>`).
 - **Important:** `/free` and the release timer **delete** the record, so this command shows only the current (unreleased) jail, at most one entry. It is not a real history. The only cumulative count is `timesJailed`, and that resets to 1 after a record is deleted. See section 4 and section 13.
 - **Limit:** Discord allows 25 embed fields. More records would fail (not caught).
@@ -146,10 +146,10 @@ Two permission models coexist:
 ### 3.7 `/warn`
 
 - **Usage:** `/warn usuario:<user> razon:<text>` (both required)
-- **Permission:** `MOD_ROLES`, checked in code. No Discord default permission is set, so the command is visible to everyone in the picker.
+- **Permission:** staff (`isStaff`), checked in code. No Discord default permission is set, so the command is visible to everyone in the picker. A non-staff caller gets an ephemeral denial.
 - **Behavior:**
   1. Rejects self-warn.
-  2. Checks `MOD_ROLES`.
+  2. Checks staff (`isStaff`).
   3. Creates a `Warns` document.
   4. Replies with a yellow embed (public) showing moderator, reason and date.
   5. DMs the user a warning embed (failure only logged to the console).
@@ -160,7 +160,7 @@ Two permission models coexist:
 ### 3.8 `/seewarns`
 
 - **Usage:** `/seewarns usuario:<user>`
-- **Permission:** `MOD_ROLES`.
+- **Permission:** staff (`isStaff`: the owner or a `MOD_ROLES` role).
 - **Behavior:** lists all `Warns` documents for the user in this guild as embed fields numbered 1..N, each showing reason, moderator and date. "No tiene advertencias" is ephemeral; the list is public.
 - **Ordering:** unsorted MongoDB query. MongoDB does not guarantee any order without `sort()`. In practice a small, unsharded collection usually returns natural (insertion) order, but this is not a contract. The numbers are positions in that result and must match `/removewarn`, which runs its own unsorted query.
 - **Limit:** 25 fields per embed (not handled).
@@ -169,7 +169,7 @@ Two permission models coexist:
 ### 3.9 `/removewarn`
 
 - **Usage:** `/removewarn usuario:<user> numero:<integer>`
-- **Permission:** `MOD_ROLES`.
+- **Permission:** staff (`isStaff`: the owner or a `MOD_ROLES` role).
 - **Behavior:**
   1. Fetches the user's `Warns` documents (unsorted).
   2. Picks index `numero - 1`. Out-of-range gives "Número de warn inválido."
@@ -181,7 +181,7 @@ Two permission models coexist:
 ### 3.10 `/lock` and `/unlock`
 
 - **Usage:** `/lock` and `/unlock` (no options).
-- **Permission:** Discord *Manage Channels* (default permission) and `MOD_ROLES` (in code).
+- **Permission:** Discord *Manage Channels* (default permission) and staff (`isStaff`, in code).
 - **Behavior:**
   - `/lock` sets `permissionOverwrites.edit(guild.id, { SendMessages: false })`: denies sending for `@everyone` in the current channel.
   - `/unlock` sets `{ SendMessages: true }`: an explicit allow for `@everyone`.
@@ -421,9 +421,9 @@ Line numbers refer to the files before the explanatory comments were added.
 4. `commands/moderation/jail.js` (lines 64-70): re-jailing overwrites `rolesPrevios` with the jail-state roles, losing the original roles. The old timer is not cancelled and can release the user early, deleting the newer record.
 5. `commands/moderation/jail.js` (line 115): DM is not awaited and has no `.catch`, so a closed DM causes an unhandled rejection. The jail release itself is also unprotected by try/catch.
 6. `commands/moderation/jail.js` (line 61, 105) and `free.js` (line 28): no role-hierarchy check; failures are unhandled. `free.js` and the timer delete the record before restoring roles, and skip the restore entirely if the member is not cached.
-7. `commands/moderation/jail.js` (line 20): no `MOD_ROLES` check in code. Access depends only on the Discord default permission, which admins can override.
+7. `commands/moderation/jail.js` (line 20): no `MOD_ROLES` check in code. Access depends only on the Discord default permission, which admins can override. **Fixed in `fix/permissions`.**
 8. `commands/moderation/jail.js` (line 28): hardcoded role ID `<PERSISTENT_ROLE_ID>`, not in `config.json`.
-9. `commands/moderation/seejail.js` (lines 15-17): `deferReply` before the permission check; the denial `reply()` then fails.
+9. `commands/moderation/seejail.js` (lines 15-17): `deferReply` before the permission check; the denial `reply()` then fails. **Fixed in `fix/permissions`.**
 10. `commands/moderation/jailhistory.js` and `models/jailSchema.js` (`timesJailed`, `activo`): history is deleted on release, so `/jailhistory` shows at most one entry, `timesJailed` resets, and `activo` is unused.
 11. `commands/moderation/seewarns.js` (lines 36-41) and `jailhistory.js` (line 34): more than 25 fields exceeds the Discord embed limit and fails.
 12. `commands/moderation/seewarns.js` (line 38): the `'Desconocido'` fallback produces an invalid mention, because `moderatorId` is required.
@@ -431,11 +431,11 @@ Line numbers refer to the files before the explanatory comments were added.
 14. `commands/moderation/unlock.js` (line 15): `SendMessages: true` opens the channel even if it was closed for other reasons.
 15. `commands/moderation/ban.js` (line 2): `ms` is required but is not declared in `package.json`; it resolves to the hoisted `ms@2.1.3` that `mongoose` and `debug` depend on (verified in `package-lock.json`).
 16. `commands/moderation/ban.js` (line 31) and `kick.js` (line 25): use Discord permissions only, while most other moderation commands use `MOD_ROLES`. Inconsistent policy.
-17. `commands/moderation/warn.js` (line 25) and `removewarn.js` (line 23): denial replies are not ephemeral. `warn.js` has no default member permission, so it is visible to everyone.
+17. `commands/moderation/warn.js` (line 25) and `removewarn.js` (line 23): denial replies are not ephemeral. `warn.js` has no default member permission, so it is visible to everyone. **Denials fixed in `fix/permissions`** (now ephemeral).
 18. `services/prefixService.js` (line 11-22): a failed `load()` at startup is logged, then every guild uses the default prefix until restart (no retry, no notice to users).
 19. `services/prefixService.js` (line 25): a custom prefix replaces the default prefix in that guild. If `c!` must keep working, this needs a change.
 20. `commands/moderation/free.js` (line 1), `removewarn.js` (line 1), `setprefix.js` (line 1): import builders from `@discordjs/builders`, while other commands import from `discord.js`. Both packages are declared, so this works, but it is inconsistent.
-21. `commands/moderation/jail.js`: in prefix mode there is no permission check at all, because default member permissions only apply to slash commands. Any member can jail.
+21. `commands/moderation/jail.js`: in prefix mode there is no permission check at all, because default member permissions only apply to slash commands. Any member can jail. **Fixed in `fix/permissions`.**
 22. `commands/moderation/seejail.js`: in prefix mode `editReply` edits the user's own message, which Discord refuses, so the command always fails for moderators.
 23. Un-awaited replies/sends and the timer callbacks in `jail.js` and `ban.js` produce unhandled rejections, which terminate the process on Node 24.
 

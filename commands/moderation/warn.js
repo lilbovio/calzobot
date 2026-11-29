@@ -2,12 +2,12 @@
  * @file /warn - Issues a warning to a member, stores it, and notifies the member by DM.
  *
  * Usage: /warn usuario:<user> razon:<text>
- * Permission: any member holding a role listed in config.MOD_ROLES (checked in code). No Discord
+ * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff). No Discord
  *             default member permission is set, so the command is visible to everyone in the picker.
  *
  * Behavior:
  *  1. Refuses self-warns.
- *  2. Checks MOD_ROLES.
+ *  2. Checks staff (isStaff).
  *  3. Creates a Warns document (userId, guildId, reason, moderatorId, timestamp).
  *  4. Public embed reply in the channel (not ephemeral).
  *  5. DM embed to the warned user; failure is only logged to the console.
@@ -17,7 +17,7 @@
  */
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Warn = require('../../models/warnSchema');
-const config = require('../../config.json');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -47,9 +47,8 @@ module.exports = {
         if (user.id === interaction.user.id) {
             return interaction.reply({ content: "❌ No puedes warnearte a ti mismo.", ephemeral: true });
         }
-        if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
-            /* Denial reply is not ephemeral in this command. */
-            return interaction.reply({ content: "❌ No tienes permisos para usar este comando."});
+        if (!isStaff(interaction)) {
+            return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
         }
 
         try {

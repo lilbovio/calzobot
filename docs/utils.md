@@ -5,7 +5,7 @@ The `utils/` folder holds helper modules shared by commands and events. None of 
 | Module | Purpose | Main users |
 | --- | --- | --- |
 | [`format.js`](#formatjs) | Coin amounts, percentages, durations, Discord timestamps, text truncation | `commands/economy/*`, `utils/economyErrors.js` |
-| [`permissions.js`](#permissionsjs) | Staff check (owner or `MOD_ROLES`) | `commands/economy/bet.js`, `commands/moderation/setprefix.js` |
+| [`permissions.js`](#permissionsjs) | Staff check (owner or `MOD_ROLES`), Manage Server check, and a command's default member permissions | `commands/moderation/*`, `commands/utility/*`, `commands/economy/bet.js`, `utils/interactionCompat.js` |
 | [`auditHelper.js`](#audithelperjs) | Finds who performed a guild action and sends audit embeds | `events/auditored/*.js` |
 | [`interactionCompat.js`](#interactioncompatjs) | Runs slash-command definitions from prefix messages | `index.js` (for commands without `executeMessage`) |
 | `economyErrors.js` | Maps economy error codes to messages. Not documented here. | `commands/economy/*` |
@@ -56,6 +56,8 @@ Staff checks. Staff are the user with `config.OWNER_ID` and any member with a ro
 | --- | --- | --- |
 | `isStaff` | `isStaff(interaction) => boolean` | `false` if there is no `interaction.member`. `true` for the owner. Otherwise checks `MOD_ROLES` against the member's roles. |
 | `requireStaff` | `requireStaff(interaction) => true` | Same check, but throws `Error('not_staff')`. Exported but not used anywhere in the repository. |
+| `canManageGuild` | `canManageGuild(interaction) => boolean` | `false` if there is no `interaction.member` or no `permissions` object. `true` for the owner or a member with Manage Server (Administrator implies it). Used by `/set_auditory_channel`, `/set_tickets_config` and `/setwelcome`. |
+| `hasDefaultMemberPermissions` | `hasDefaultMemberPermissions(member, command) => boolean` | Reads the command's `default_member_permissions` (from `command.data.toJSON()` or `command.data`). `true` when none is set, and for the owner. Otherwise `true` only when the member has every permission in the bitfield. `"0"` means administrators only. `false` when a permission is required and the member or `permissions` is missing. Used by `utils/interactionCompat.js` for prefix commands. |
 
 ### Example
 
@@ -69,7 +71,7 @@ if (!isStaff(interaction)) {
 }
 ```
 
-Not every command uses this module. Several moderation commands (for example `warn.js`) compare `config.MOD_ROLES` with `interaction.member.roles.cache` directly. `ban.js` does not check `MOD_ROLES` at all and relies on Discord permissions.
+Every staff check in the commands goes through `isStaff()`. `ban.js` and `kick.js` do not check `MOD_ROLES` at all and rely on Discord permissions.
 
 ## auditHelper.js
 
@@ -159,7 +161,7 @@ Limitations, from the code:
 
 - `ephemeral` and `flags` (including `flags: [64]` / `MessageFlags.Ephemeral`) are removed from replies by `normalizePayload`, so ephemeral responses are public in prefix mode (verified for `/setprefix`, `/say`, `/help` and every other command).
 - `editReply()` is implemented as `message.edit()` on the **user's** message. Discord does not let a bot edit another user's message, so any command that defers and then edits (today `/seejail`) fails in prefix mode.
-- Discord-side checks that the slash path gets for free are not applied: `setDefaultMemberPermissions`, `setMinLength`/`setMaxLength`, `addChannelTypes` and autocomplete. Commands must check permissions in code (see `/jail` in [moderation.md](./moderation.md)).
+- `setDefaultMemberPermissions` is applied: `createMessageHandler` checks it before `execute()` (see `hasDefaultMemberPermissions`). Other Discord-side checks that the slash path gets for free are not applied: `setMinLength`/`setMaxLength`, `addChannelTypes` and autocomplete. Commands must still check permissions in code (see `/jail` in [moderation.md](./moderation.md)).
 - Users, channels and roles are resolved from the cache only. A raw ID that is not cached becomes a plain stub object (`{ id, username, ... }` or `{ id, name, toString }`) without discord.js methods.
 - `getAttachment()` always returns `null`.
 - `createMessageHandler` requires `services/prefixService` inside the handler instead of at the top of the file. There is no circular dependency behind this (`prefixService` only requires its model and `config.json`), and Node's module cache returns the same instance either way, so it is a style choice with no effect.

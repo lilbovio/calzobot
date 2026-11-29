@@ -2,7 +2,7 @@
  * @file /jailhistory - Lists the Jail records stored for a user in this guild.
  *
  * Usage: /jailhistory usuario:<user>
- * Permission: any member holding a role listed in config.MOD_ROLES (checked in code).
+ * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff).
  *
  * Important: /free and the release timer DELETE the Jail record, so this command only ever shows
  * the current (not yet released) jail, at most one entry. There is no persisted history beyond that;
@@ -10,7 +10,7 @@
  */
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Jail = require('../../models/jailSchema');
-const config = require('../../config.json');
+const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -32,7 +32,7 @@ module.exports = {
     async execute(interaction) {
         const user = interaction.options.getUser('usuario');
         
-        if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
+        if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
         }
 

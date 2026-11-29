@@ -4,8 +4,9 @@
  * Usage: /set_auditory_channel canal:<text channel>.
  * The prefix form also works through the compatibility layer, but only for channels in the bot's cache.
  *
- * Permissions: none enforced. The command has no default member permissions and no staff check,
- * so any member can run it. The bot needs ViewChannel and SendMessages in the chosen channel.
+ * Permissions: Manage Server (canManageGuild). Default member permissions are set to Manage Server, and execute()
+ * checks it again because server admins can change default member permissions in Discord's integration settings. The bot needs ViewChannel and SendMessages
+ * in the chosen channel.
  *
  * Behavior: checks the channel type (text only, set in the option), checks the bot's permissions
  * there, then writes AUDITORY_CHANNEL_ID into config.json on disk. The audit code reads the value
@@ -16,9 +17,10 @@
  * Database: none. Only config.json is modified.
  */
 const { SlashCommandBuilder } = require('@discordjs/builders');
-const { ChannelType } = require('discord.js');
+const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
+const { canManageGuild } = require('../../utils/permissions');
 
 /* Absolute path built from __dirname, so the file is found regardless of the working directory. */
 const CONFIG_PATH = path.join(__dirname, '..', '..', 'config.json');
@@ -33,7 +35,8 @@ module.exports = {
                 .setDescription("Canal donde se enviaran los registros de auditoria")
                 .addChannelTypes(ChannelType.GuildText)
                 .setRequired(true)
-        ),
+        )
+        .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
 
     /**
      * Runs /set_auditory_channel: validates the channel and the bot's permissions, then saves the channel ID to config.json.
@@ -43,6 +46,11 @@ module.exports = {
      * @throws none. Write errors are logged and answered with an ephemeral message.
      */
     async execute(interaction) {
+        /* Server configuration needs Manage Server (or the owner). Checked here as well as by Discord (and by the prefix guard in utils/interactionCompat.js), because server admins can change default member permissions. */
+        if (!canManageGuild(interaction)) {
+            return interaction.reply({ content: '❌ No tienes permisos para usar este comando.', flags: [64] });
+        }
+
         /* Guard: the permission check below needs a guild. */
         if (!interaction.inGuild()) {
             return interaction.reply({ content: '❌ Este comando solo se puede usar en un servidor.', flags: [64] });

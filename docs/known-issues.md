@@ -1,6 +1,6 @@
 # Known issues
 
-Prioritized list of bugs, security holes and missing features found during the documentation pass. Nothing here has been fixed; the code is unchanged.
+Prioritized list of bugs, security holes and missing features found during the documentation pass. Entries with a **Status** line were fixed (or partly fixed) in the branch named there. The others are unchanged.
 
 - **Verified** means the claim was checked against the code and, where relevant, against the installed packages (discord.js 14.27.0, mongoose 8.24.4, discord-api-types 0.38.55, Node.js 24) with read-only checks.
 - Line numbers refer to the files **as they are now**, with the documentation comments added. They move when code changes; search for the quoted code if they no longer match.
@@ -21,11 +21,15 @@ Severity:
 
 ### C1. Any member can change the bot's configuration (Verified)
 
+**Status: fixed in `fix/permissions`** (with Manage Server, `canManageGuild()`, instead of the `isStaff()` check suggested below: these are server settings, not moderation actions.)
+
 - **Where:** `commands/utility/setAuditoryChannel.js:45`, `commands/utility/setTicketsConfig.js:52`, `commands/utility/setwelcome.js:47`.
 - **What goes wrong:** none of the three commands calls `setDefaultMemberPermissions` or checks the caller. Any member can move the audit log to a channel they control (after a restart), redirect ticket creation and post the ticket panel anywhere, or replace the welcome message (with arbitrary text that pings every new member).
 - **Fix:** add `.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)` **and** an in-code `isStaff()` check (the in-code check is needed because of C2).
 
 ### C2. Prefix mode ignores default member permissions; `/jail` is open to everyone (Verified)
+
+**Status: fixed in `fix/permissions`**
 
 - **Where:** `utils/interactionCompat.js` (whole file; no permission logic), `commands/moderation/jail.js:54` (`execute`, no check).
 - **What goes wrong:** `setDefaultMemberPermissions` is enforced by Discord for slash commands only. The prefix path (`events/messageCreate.js` -> `createMessageHandler` -> `execute`) never checks it. `/jail` has no other check, so any member can run `<prefix>jail usuario:@someone tiempo:30d`, stripping the target's roles (up to the bot's role position). `/ban`, `/kick` (in-code `permissions.has`) and `/lock`, `/unlock` (in-code `MOD_ROLES`) are not affected.
@@ -109,6 +113,8 @@ Severity:
 
 ### H7. `/seejail` is broken for non-moderators (slash) and for moderators (prefix) (Verified)
 
+**Status: partially fixed in `fix/permissions`** (slash part only: the check now runs before `deferReply`. The prefix `editReply` problem is still open.)
+
 - **Where:** `commands/moderation/seejail.js:39-41`, `utils/interactionCompat.js:370`.
 - **What goes wrong:** slash: `deferReply` runs before the permission check, and `reply()` on a deferred interaction throws `InteractionAlreadyReplied` in discord.js 14.27; the user gets the generic error instead of "no tienes permisos". Prefix: the compatibility layer implements `editReply` as `message.edit()` on the user's own message, which Discord refuses, so every authorized use ends in the generic error.
 - **Fix:** check permissions before deferring, use `editReply` for the denial; in `interactionCompat.js`, make `editReply` edit the bot's first reply (keep the message returned by `message.reply`).
@@ -172,6 +178,8 @@ Severity:
 - **Fix:** only set `image` when the option is not `null`.
 
 ### M5. `/say` posts unfiltered mentions (Verified)
+
+**Status: fixed in `fix/permissions`** (mention filtering by caller permission. Logging to `LOG_CHANNEL_ID` is not done.)
 
 - **Where:** `commands/utility/say.js:75`.
 - **What goes wrong:** the text is sent with default `allowedMentions`, so a staff member who lacks Mention Everyone can still ping `@everyone`/`@here` and any role through the bot (if the bot has the permission). Nothing records who used the command. Only `MOD_ROLES` members can run it, which limits the risk.
@@ -257,6 +265,36 @@ Severity:
 - **L22. Project hygiene** (Verified) - `package.json` has no `scripts` (no `npm start`) and no `engines` (discord.js 14 needs Node 18+). No tests exist. Line endings: the Git index is uniformly LF and `core.autocrlf=true` normalizes on commit, but the working tree is mixed (some files have CRLF code with LF comment lines added by the documentation pass). Add a `.gitattributes` (`* text=auto eol=lf`) so editors and tools agree.
 
 ---
+
+## Permission follow-ups
+
+Found during the final review of the `fix/permissions` change. Not fixed yet.
+
+### P1. No role-hierarchy checks on `/jail`, `/ban`, `/kick`
+
+- **What goes wrong:** the caller's highest role is never compared with the target's. Any staff member can jail, ban or kick someone ranked above them, as long as the bot's role is high enough.
+- **Fix:** deny when `target.roles.highest.position >= caller.roles.highest.position` (owner exempt), and when the target is the guild owner.
+
+### P2. `/say` does not check the caller's access to the target channel
+
+- **What goes wrong:** only the bot's permissions are checked, so staff can post into channels they cannot see or write in. Nothing records who used the command.
+- **Fix:** check `channel.permissionsFor(member).has([ViewChannel, SendMessages])` and log each use to the log channel.
+
+### P3. Ticket buttons are not restricted
+
+- **Where:** `events/buttonInteraction.js`.
+- **What goes wrong:** Claim checks `MOD_ROLES` directly instead of `isStaff()` (the owner cannot claim without a staff role). Close and Confirm can be pressed by anyone in the ticket channel. The ticket opener can delete their own ticket channel (owner to confirm whether intended).
+- **Fix:** use `isStaff()` for Claim; restrict Close/Confirm to staff and the opener as decided.
+
+### P4. `/report` pings a hardcoded user
+
+- **Where:** `commands/utility/report.js`.
+- **Fix:** read the user to ping from `config.json` (for example `OWNER_ID`).
+
+### P5. Prefix guard ignores per-command overrides
+
+- **What goes wrong:** the prefix guard checks guild-level permissions only. Overrides set in Server Settings > Integrations apply to slash commands but not to the prefix. This can only make prefix mode stricter, never looser, because every privileged command also checks in code.
+- **Fix:** document it for admins; no code change needed.
 
 ## Dropped or corrected claims
 
