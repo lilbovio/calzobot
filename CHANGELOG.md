@@ -23,6 +23,17 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ### Added
 
+- `.env.example` with the three required variables, for new developers.
+
+### Changed
+
+- Rewrote `README.md` as an onboarding guide for new developers: test vs production bot rules, setup, project structure, documentation index, workflow (branch → CHANGELOG → `npm run ci` → PR) and CI.
+- `docs/configuration.md`: local setup now uses `.env.example` and `npm start`.
+
+## 2026-11-29
+
+### Added
+
 - GitHub Actions CI (`.github/workflows/ci.yml`), run on every push and pull request to `master`:
   - syntax check of every `.js` file;
   - smoke test that loads every command, event and module and validates each slash command definition, without connecting to Discord or MongoDB;

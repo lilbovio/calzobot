@@ -68,11 +68,13 @@ Steps:
 
 ```bash
 npm install
-# create .env with DISCORD_TOKEN, MONGO_URI and YOUTUBE_API_KEY (see above)
-node index.js
+cp .env.example .env   # fill in DISCORD_TOKEN, MONGO_URI and YOUTUBE_API_KEY (see above)
+npm start
 ```
 
-There is no `start` or `dev` script in `package.json`. Run `node index.js` from the repository root.
+`npm start` runs `node index.js`. Run it from the repository root. Values still starting with `replace_with_` (the `.env.example` placeholders) are treated as missing, and startup fails with a clear error.
+
+Node.js 22 or 24 is recommended (the versions CI tests). Run `npm run ci` to run the CI checks locally.
 
 Developer Portal settings (Bot tab):
 
