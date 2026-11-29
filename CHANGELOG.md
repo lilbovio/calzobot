@@ -30,6 +30,10 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Rewrote `README.md` as an onboarding guide for new developers: test vs production bot rules, setup, project structure, documentation index, workflow (branch → CHANGELOG → `npm run ci` → PR) and CI.
 - `docs/configuration.md`: local setup now uses `.env.example` and `npm start`.
 
+### Security
+
+- Fixed the 3 high-severity `npm audit` advisories by updating the lockfile (no `package.json` change): `undici` 6.29.0 → 6.29.1 (used by discord.js), `follow-redirects` → 1.16.3 (used by axios), `mongoose` → 8.24.11. `npm audit` now reports 0 vulnerabilities.
+
 ## 2026-11-29
 
 ### Added
