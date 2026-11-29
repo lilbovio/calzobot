@@ -1,8 +1,17 @@
+/**
+ * @file /transfer command: sends coins from the caller to another member. No fee.
+ *
+ * Usage: /transfer usuario:<member> monto:<whole number >= 1>, or the prefix form. Reply is ephemeral.
+ * The debit and credit are one transaction in economyService.transfer.
+ */
 const { SlashCommandBuilder, EmbedBuilder } = require('@discordjs/builders');
 const economyService = require('../../services/economyService');
 const { coin } = require('../../utils/format');
 const { describeError } = require('../../utils/economyErrors');
 
+/**
+ * Slash command definition (data) and handler (execute) for /transfer.
+ */
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('transfer')
@@ -17,6 +26,14 @@ module.exports = {
             .setMinValue(1)
             .setRequired(true)),
 
+    /**
+     * Transfers coins from the caller to the target and replies privately with both new balances.
+     *
+     * Checks done here: guild context, target is not a bot, and target is in the guild member cache.
+     * The service checks amount, self-transfer and insufficient funds.
+     * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+     * @returns {Promise<import('discord.js').InteractionResponse>} The ephemeral reply.
+     */
     async execute(interaction) {
         if (!interaction.inGuild()) {
             return interaction.reply({ content: '❌ Este comando solo se puede usar en un servidor.', flags: [64] });

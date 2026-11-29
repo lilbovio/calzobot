@@ -1,0 +1,160 @@
+# Architecture
+
+calzbot is a Discord bot built with **discord.js v14**, **mongoose 8** (MongoDB) and Node.js. It is a private bot for a large community server. It has three kinds of features:
+
+- **Commands**: slash commands (`/name`) and prefix commands (`c!name`, prefix configurable per guild). Both run the same command module.
+- **Events**: discord.js listeners (message create, interaction create, member join, audit-log events, `ready`).
+- **Services and models**: economy (wallets, ledger, bets), moderation (warns, jail), AFK status, per-guild prefix and welcome settings. Data lives in MongoDB.
+
+See [configuration.md](./configuration.md) for environment variables and `config.json`, and [utils.md](./utils.md) for the helper modules.
+
+## Folder structure
+
+```
+index.js                 Entry point: env check, command loading, DB connection, login
+config.json              Non-secret settings (IDs, prefix, mod roles)
+.env                     Secrets (DISCORD_TOKEN, MONGO_URI, YOUTUBE_API_KEY). Not committed.
+commands/
+  economy/               balance, bet, steal, transfer, work
+  moderation/            ban, free, jail, jailhistory, kick, lock, removewarn, seejail, seewarns, setprefix, unlock, warn
+  utility/               afk, botinfo, help, ping, report, say, setAuditoryChannel, setTicketsConfig, setwelcome
+events/                  Top-level listeners (loaded automatically)
+  auditored/             Audit-log listeners (loaded automatically)
+handlers/eventHandler.js Loads every module in events/ and events/auditored/
+services/                Business logic and in-memory caches (prefix, AFK, economy, bets)
+models/                  Mongoose schemas
+utils/                   Shared helpers (formatting, permissions, audit log, prefix-command adapter)
+assets/                  Images (coin.png, coin.jpg)
+docs/                    This documentation
+```
+
+## Startup flow
+
+```mermaid
+flowchart TD
+    A["node index.js"] --> B["dotenv loads .env"]
+    B --> C{"DISCORD_TOKEN, MONGO_URI,<br/>YOUTUBE_API_KEY set?"}
+    C -- no --> X["throw Error: missing env vars"]
+    C -- yes --> D["Create discord.js Client (intents)"]
+    D --> E["Scan commands/&lt;folder&gt;/*.js<br/>build client.commands and REST payload"]
+    E --> F["loadEvents(client)<br/>(handlers/eventHandler.js)"]
+    F --> G["connectMongo()"]
+    G --> H["mongoose.connect(MONGO_URI)"]
+    H --> I["hello: check replica set / mongos"]
+    I --> J["prefixService.load()<br/>afkService.load()"]
+    J --> K["client.login(DISCORD_TOKEN)"]
+    K --> L(["ready event"])
+    L --> M["Post 'online' embed to LOG_CHANNEL_ID<br/>set presence"]
+    L --> N["REST PUT guild commands<br/>(GUILD_ID)"]
+    L --> O["youtubeVideos.js: poll latest video"]
+```
+
+What happens, step by step:
+
+1. `index.js` loads `.env` with dotenv and throws if a required variable is missing or still starts with `replace_with_`.
+2. It creates the discord.js `Client` with the intents `Guilds`, `GuildMembers`, `GuildMessages` and `MessageContent`.
+3. It loads commands (see below) and stores them in `client.commands`.
+4. It calls `loadEvents(client)`, which attaches every event listener. This happens before login, so no early event is missed.
+5. `connectMongo()` (not awaited at the top level) connects to MongoDB, checks for transaction support, loads the prefix and AFK caches, and then calls `client.login()`. If the database connection fails, the error is logged and startup continues.
+6. When the gateway is ready, `client.once('ready')` in `index.js` posts a status embed to `LOG_CHANNEL_ID`, sets the presence, and registers the slash commands in the guild `GUILD_ID`. Other `ready` listeners (for example `events/youtubeVideos.js`) also run. `'ready'` is the deprecated name of `clientReady` in discord.js 14.27: it still fires (with a one-time `DeprecationWarning`) but will not in v15. `Partials` is imported in `index.js` but unused, because the `partials` option is commented out; see [audit-logs.md](./audit-logs.md) for what that means for message audit.
+
+There is no `npm start` script. Run the bot with `node index.js`.
+
+## Command loading and registration
+
+`index.js` walks `commands/`. Each direct subfolder is scanned for `.js` files (top-level files are ignored). Each file is `require`d. A file that throws is logged and skipped. A command module can use any of these shapes:
+
+| Shape | What index.js does |
+| --- | --- |
+| `module.exports = { data, execute, executeMessage?, aliases? }` (preferred) | Used as is. Missing `data` gets a placeholder builder. |
+| `module.exports = { data, execute }` only | `executeMessage` is built by `createMessageHandler()` in `utils/interactionCompat.js`, so the command also works from a prefix message. |
+| `module.exports = { data, executeMessage }` only | An `execute` wrapper is generated, so the command also works as a slash command (with a fake message object). |
+| `module.exports = function (message, args, client)` (legacy) | Wrapped into `{ data, execute, executeMessage }`. |
+
+The command is stored in `client.commands` under `data.name`. For slash registration, `data.toJSON()` is pushed to an array. On `ready`, that array is sent with `rest.put(Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID), ...)`. **This replaces every command in the guild**, so a command removed from the code disappears on the next start. Global commands are not touched.
+
+`ping.js` is a typical module: it has `data`, `execute` (slash), `executeMessage` (prefix) and `aliases: ['p']`.
+
+## Interaction routing
+
+| Entry point | Listener | Routing |
+| --- | --- | --- |
+| Slash command (`/name`) | `events/interactionCreate.js` (`'interactionCreate'`) | Handles autocomplete (`command.autocomplete`) and chat-input commands. It calls `client.commands.get(name).execute(interaction, client)` and logs the response time. On error it replies or follows up with a generic error. |
+| Button | `events/buttonInteraction.js` (`InteractionCreate`) | Checks `isButton()`. Ticket buttons use custom IDs of the form `ticket_<action>` (`close`, `closeConfirm`, `closeCancel`, `claim`). Other buttons are ignored. |
+| String select menu | `events/selectMenuInteraction.js` (`InteractionCreate`) | Checks `isStringSelectMenu()` and handles it. It creates ticket channels. |
+| Prefix message (`c!name args`) | `events/messageCreate.js` (`MessageCreate`) | Ignores bots and empty messages. Runs the AFK check. Finds the prefix for the guild (`prefixService.getPrefixes`). Looks up the command by name or alias and calls `executeMessage(message, args, client)`. |
+| Audit-log events (channel create/update/delete, message delete/update/bulk delete) | `events/auditored/*.js` | Call `findExecutor()` and `sendAudit()` from `utils/auditHelper.js`. |
+
+Two notes:
+
+- `events/auditored/messageCreate.js` is a second `MessageCreate` listener. It is separate from `events/messageCreate.js`.
+- Prefix commands work only if the bot receives message content. The `MessageContent` intent is privileged and must be enabled in the Developer Portal.
+
+## Event loading
+
+`handlers/eventHandler.js` exports `(client) => void`. It reads `.js` files from `events/` and `events/auditored/` (the second folder is optional). Each file must export `{ name, execute, once? }`. Files that fail to load or have the wrong shape are logged and skipped. A valid module is attached with `client.on(name, ...)` (or `client.once` when `once: true`). The listener calls `execute(...eventArgs, client)`, so the client is always the last argument.
+
+Event files are not recursive: only those two folders are scanned.
+
+## Database connection
+
+- `index.js` calls `mongoose.connect(config.MONGO_URI, { serverSelectionTimeoutMS: 10000 })`.
+- After connecting it runs the `hello` command. If the deployment is a replica set or a mongos router, it logs that transactions are supported. If it is a standalone server, it logs a warning. The economy and betting services use transactions, so they fail on a standalone server.
+- Prefixes and AFK state are loaded into in-memory caches (`services/prefixService.js`, `services/afkService.js`) at startup. Writes go to MongoDB and update the cache.
+- Schemas are in `models/`. The main ones are `walletSchema`, `economyLedgerSchema`, `betMarketSchema`, `wagerSchema`, `warnSchema`, `jailSchema`, `afkSchema`, `prefixSchema`, `welcomeSchema` and `messageSchema`.
+
+## Adding a new command
+
+1. Create `commands/<folder>/<name>.js` (pick an existing folder, or create a new one).
+2. Export the object form:
+
+```js
+const { SlashCommandBuilder } = require('discord.js');
+
+module.exports = {
+    data: new SlashCommandBuilder()
+        .setName('example')
+        .setDescription('Short description'),
+    async execute(interaction, client) {
+        await interaction.reply({ content: 'Hello', ephemeral: true });
+    },
+    // Optional: a custom prefix version. Without it, execute() is reused
+    // through utils/interactionCompat.js and the options are parsed from "key:value" text.
+    // async executeMessage(message, args, client) { ... },
+    // aliases: ['ex']
+};
+```
+
+3. Restart the bot. The slash command is registered on `ready` for the guild in `GUILD_ID`. Use a test server for this (see [configuration.md](./configuration.md)).
+
+For prefix-only usage, the options defined in `data` are parsed from the message as `name:value` pairs, or positionally (an unnamed token fills the first option not yet set). Quotes are optional, and the last free-text string option absorbs the remaining words. Default member permissions (`setDefaultMemberPermissions`) are **not** applied in prefix mode, so do any permission check inside `execute`.
+
+## Adding a new event
+
+1. Create `events/<name>.js` (or `events/auditored/<name>.js` for audit-log events).
+2. Export the shape the loader expects:
+
+```js
+const { Events } = require('discord.js');
+
+module.exports = {
+    name: Events.GuildMemberRemove,   // any discord.js event name
+    once: false,                      // true = client.once
+    async execute(member, client) {   // client is always the last argument
+        // ...
+    }
+};
+```
+
+The file is picked up automatically at startup. Do not register it in `index.js`.
+
+## Known issues
+
+These were noticed while documenting. They are not fixed here. The full, prioritized list is in [known-issues.md](./known-issues.md).
+
+- `commands/moderation/ban.js` reads `config.logChannelId`, which is not a key in `config.json`. The log message never reaches the log channel.
+- `commands/utility/setTicketsConfig.js` writes `'../../config.json'`, which is relative to the working directory, not to the file. Run from the repository root, it writes a `config.json` two folders above the repository (and usually succeeds there).
+- `events/errorCreate.js` has a hardcoded channel ID instead of a config key.
+- `utils/auditHelper.js` caches audit-log pages per guild without the action type, so a lookup can reuse entries fetched for another action type within 1.2 s.
+- `utils/interactionCompat.js` drops `ephemeral`, so ephemeral replies from prefix commands are public.
+- If MongoDB is unreachable, `index.js` continues and logs in anyway, even though its comments say the bot should not accept commands without a database.

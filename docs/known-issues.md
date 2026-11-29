@@ -1,0 +1,283 @@
+# Known issues
+
+Prioritized list of bugs, security holes and missing features found during the documentation pass. Nothing here has been fixed; the code is unchanged.
+
+- **Verified** means the claim was checked against the code and, where relevant, against the installed packages (discord.js 14.27.0, mongoose 8.24.4, discord-api-types 0.38.55, Node.js 24) with read-only checks.
+- Line numbers refer to the files **as they are now**, with the documentation comments added. They move when code changes; search for the quoted code if they no longer match.
+- Placeholders such as `<CHANNEL_ID>` stand for real values. No real ID, token or key is reproduced here.
+
+Severity:
+
+| Level | Meaning |
+|---|---|
+| Critical | Security hole or data loss |
+| High | Feature broken, or the whole bot can go down |
+| Medium | Wrong behavior in specific cases, or a privacy/robustness risk |
+| Low | Cleanup, consistency, cosmetic |
+
+---
+
+## Critical
+
+### C1. Any member can change the bot's configuration (Verified)
+
+- **Where:** `commands/utility/setAuditoryChannel.js:45`, `commands/utility/setTicketsConfig.js:52`, `commands/utility/setwelcome.js:47`.
+- **What goes wrong:** none of the three commands calls `setDefaultMemberPermissions` or checks the caller. Any member can move the audit log to a channel they control (after a restart), redirect ticket creation and post the ticket panel anywhere, or replace the welcome message (with arbitrary text that pings every new member).
+- **Fix:** add `.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)` **and** an in-code `isStaff()` check (the in-code check is needed because of C2).
+
+### C2. Prefix mode ignores default member permissions; `/jail` is open to everyone (Verified)
+
+- **Where:** `utils/interactionCompat.js` (whole file; no permission logic), `commands/moderation/jail.js:54` (`execute`, no check).
+- **What goes wrong:** `setDefaultMemberPermissions` is enforced by Discord for slash commands only. The prefix path (`events/messageCreate.js` -> `createMessageHandler` -> `execute`) never checks it. `/jail` has no other check, so any member can run `<prefix>jail usuario:@someone tiempo:30d`, stripping the target's roles (up to the bot's role position). `/ban`, `/kick` (in-code `permissions.has`) and `/lock`, `/unlock` (in-code `MOD_ROLES`) are not affected.
+- **Fix:** add an in-code `isStaff()` or `member.permissions.has(ModerateMembers)` check to `jail.js`; as a rule, every privileged command must check in `execute`, never rely on the builder alone.
+
+### C3. Re-jailing destroys the saved roles, and the old timer releases early (Verified)
+
+- **Where:** `commands/moderation/jail.js:95` (snapshot), `:119-125` (update of the existing record), `:159` (timer).
+- **What goes wrong:** jailing someone who is already jailed snapshots their current roles (the jail role, plus the persistent role) and overwrites `rolesPrevios`. The original roles are lost for good. The first timer is not cancelled: when it fires it deletes the new record and "restores" the jail-state roles, so the user ends up with the jail role, no record, and no further release.
+- **Fix:** if a record exists, keep its `rolesPrevios` and only extend `liberacion`; keep timer handles in a `Map` keyed by guild+user and `clearTimeout` the old one (or see C4).
+
+### C4. Jail releases and temporary-ban expiries live only in memory (Verified)
+
+- **Where:** `commands/moderation/jail.js:159`, `commands/moderation/ban.js:113`.
+- **What goes wrong:** both use `setTimeout`. A restart (or a crash, see H1) loses every pending timer: jailed users stay jailed until someone runs `/free`, and temp-banned users stay banned forever. The jail record still exists, so the information is there, but nothing reads it at startup. Temp bans are not stored anywhere.
+- **Fix:** store the expiry (jail already does; add a collection for temp bans) and, at startup and every minute, process every record whose time has passed.
+
+### C5. Durations above about 24.8 days end immediately (Verified)
+
+- **Where:** `commands/moderation/jail.js:159` (regex accepts any `Nd`), `commands/moderation/ban.js:113` (`ms()` accepts any value).
+- **What goes wrong:** `setTimeout` takes a signed 32-bit delay. Node prints `TimeoutOverflowWarning` and sets the delay to 1 ms (checked on the installed Node 24). `/jail tiempo:30d` releases the user almost at once; `/ban tiempo:30d` unbans almost at once. `ms()` also accepts negative values (`-1h`), which fire at once too.
+- **Fix:** cap the input (for example 28 days) or, better, use the persisted scheduler from C4.
+
+### C6. Release deletes the jail record before restoring roles (Verified)
+
+- **Where:** `commands/moderation/jail.js:160-169`, `commands/moderation/free.js:47-59`.
+- **What goes wrong:** `findOneAndDelete` runs first. If the member is not in the cache (left and rejoined, or never cached), or `roles.set` fails (role hierarchy, missing Manage Roles), the record is already gone and the saved roles can never be restored.
+- **Fix:** fetch the member (`guild.members.fetch`), restore roles, and delete the record only after the restore succeeds.
+
+### C7. Every guild message is stored in full, forever (Verified)
+
+- **Where:** `events/auditored/messageCreate.js:37`, `models/messageSchema.js`.
+- **What goes wrong:** the text, author ID/tag and channel of every non-bot message are written to the `messages` collection. There is no TTL; only an approximate 50,000-document cap (checked on about 2% of messages). For a 10k-member community this is a large store of personal data. It also does not deliver its purpose: without `Partials.Message` the delete/edit listeners never fire for uncached messages, so the stored copies are never needed (see M10).
+- **Fix:** either enable partials and add a TTL index (for example 7-30 days) plus a privacy note to members, or stop storing message content.
+
+### C8. Untracked 15 MB `index.zip` in the repository root (Verified as present; content not inspected)
+
+- **Where:** `index.zip` (untracked, not covered by `.gitignore`).
+- **What goes wrong:** its content is unknown. The repository has already had to clean up a backup archive and a tokens file in its history. A `git add .` would commit it, possibly with secrets.
+- **Fix:** the owner should inspect it outside the repo, delete or move it, and add `*.zip` to `.gitignore`.
+
+---
+
+## High
+
+### H1. Any failed un-awaited Discord call crashes the bot (Verified)
+
+- **Where:** `index.js:192`, `events/errorCreate.js:36`, `commands/utility/report.js:55-56`, `commands/utility/say.js:75`, `commands/moderation/jail.js:151,177,183`, `commands/moderation/ban.js:105,126`, `commands/moderation/kick.js:85`, `commands/moderation/free.js:71,75`, `events/buttonInteraction.js:64,73,78,82,142`, `events/guildMemberAdd.js:49`, `events/selectMenuInteraction.js:107-143`, `commands/utility/setTicketsConfig.js:151`; and the bodies of the `setTimeout` callbacks in `jail.js` and `ban.js`.
+- **What goes wrong:** these promises are neither awaited nor caught, and there is no `process.on('unhandledRejection')`. On Node 15+ an unhandled rejection terminates the process (verified on the installed Node 24: exit code 1). A member with closed DMs at jail release, a deleted log channel, a missing permission or a failed ticket-channel creation stops the bot and, through C4, loses all timers. (Rejections from **awaited** code inside listeners are fine: discord.js uses `captureRejections`, so they reach `events/errorCreate.js`.)
+- **Fix:** await and catch each call (`.catch(console.error)` for fire-and-forget sends), wrap timer bodies in try/catch, and add a `process.on('unhandledRejection', ...)` logger as a safety net.
+
+### H2. `/ban` never posts the unban notice (Verified)
+
+- **Where:** `commands/moderation/ban.js:125`.
+- **What goes wrong:** reads `config.logChannelId`; the key in `config.json` is `LOG_CHANNEL_ID`. The lookup is `undefined`, so the notice is skipped silently.
+- **Fix:** use `config.LOG_CHANNEL_ID`.
+
+### H3. `/ban borrar_mensajes` deletes minutes of history, not messages (Verified)
+
+- **Where:** `commands/moderation/ban.js:97`.
+- **What goes wrong:** the option says "cantidad de mensajes" (1-50), but the value is multiplied by 60 and sent as `deleteMessageSeconds`. `borrar_mensajes:5` deletes the last 5 minutes of the user's messages.
+- **Fix:** offer a duration choice (1 h, 1 d, 7 d, max 604800 s), or rename the option to "minutes".
+
+### H4. `/set_tickets_config` writes the config outside the repository (Verified)
+
+- **Where:** `commands/utility/setTicketsConfig.js:74`.
+- **What goes wrong:** `'../../config.json'` resolves against `process.cwd()`. With `node index.js` run from the repo root it writes `<repo>/../../config.json`, a folder that exists, so the write **succeeds**: a full copy of the config (all IDs) is left outside the repo, and the project file is never updated. `TICKETS_CATEGORY_ID` is not in the project `config.json`, so after every restart tickets are created with no category until the command is run again. The write serializes the cached config object, so once the path is fixed it would also undo any `/set_auditory_channel` change made since startup.
+- **Fix:** write to `path.join(__dirname, '..', '..', 'config.json')` after re-reading the file from disk (merge only the changed key). Better: store per-guild settings in MongoDB.
+
+### H5. `/set_auditory_channel` needs a restart to take effect (Verified)
+
+- **Where:** `commands/utility/setAuditoryChannel.js:61-64`, `utils/auditHelper.js:7,24-25`.
+- **What goes wrong:** the command edits a fresh `JSON.parse` copy and writes it to disk. `auditHelper.js` and the listeners hold the cached `require('../config.json')` object, which is not touched. Audit embeds keep going to the old channel until restart, while the user is told the change is done.
+- **Fix:** also assign `require('../../config.json').AUDITORY_CHANNEL_ID = channel.id`, or move the setting to the database.
+
+### H6. Ephemeral replies become public in prefix mode (Verified)
+
+- **Where:** `utils/interactionCompat.js:238-244` (`normalizePayload`).
+- **What goes wrong:** `flags` and `ephemeral` are stripped because channel messages cannot be ephemeral. Staff-only and private replies (`/setprefix`, `/say` confirmations, `/help`, `/bet list`/`view`/`wager` with balances, permission denials) are posted publicly.
+- **Fix:** in prefix mode, send private replies by DM, or reply and auto-delete after a few seconds; at minimum document it for staff.
+
+### H7. `/seejail` is broken for non-moderators (slash) and for moderators (prefix) (Verified)
+
+- **Where:** `commands/moderation/seejail.js:39-41`, `utils/interactionCompat.js:370`.
+- **What goes wrong:** slash: `deferReply` runs before the permission check, and `reply()` on a deferred interaction throws `InteractionAlreadyReplied` in discord.js 14.27; the user gets the generic error instead of "no tienes permisos". Prefix: the compatibility layer implements `editReply` as `message.edit()` on the user's own message, which Discord refuses, so every authorized use ends in the generic error.
+- **Fix:** check permissions before deferring, use `editReply` for the denial; in `interactionCompat.js`, make `editReply` edit the bot's first reply (keep the message returned by `message.reply`).
+
+### H8. YouTube polling exceeds the default API quota (Verified math)
+
+- **Where:** `events/youtubeVideos.js:29` (`search.list`), `:110` (every 5 minutes).
+- **What goes wrong:** `search.list` costs 100 units. 288 polls per day = 28,800 units against the default 10,000 units/day. With the default quota the API starts answering 403 after about 100 polls (~8 h), and new videos are missed for the rest of the day. Needs runtime check: the project's actual quota in Google Cloud.
+- **Fix:** read the channel's uploads playlist with `playlistItems.list` (1 unit per call), or poll less often.
+
+### H9. YouTube announcements repeat on restart and are lost on send failure (Verified)
+
+- **Where:** `events/youtubeVideos.js:17`, `:85`.
+- **What goes wrong:** `lastVideoId` is in memory and starts as `null`, so the first poll after every restart re-announces the latest video. It is set before `send`, so a failed send is never retried.
+- **Fix:** persist the last announced ID (a small collection or a config document) and set it after a successful send.
+
+### H10. Displayed 1-coin odds are wrong (Verified)
+
+- **Where:** `commands/economy/bet.js:132`, `services/betService.js:259-265`.
+- **What goes wrong:** `estimatePayout(1, ...)` floors the share. With pools 400 vs 100, the 400 side shows `1.00x` (true 1.24x) and the 100 side `4.00x` (true 4.80x). Personal projections with real stakes are correct.
+- **Fix:** compute the display multiplier unfloored: `1 + (losingPool - floor(losingPool * feeRate)) / winningPool`.
+
+### H11. Long reasons break moderation after the action is done (Verified)
+
+- **Where:** `commands/moderation/jail.js:143` (reason as embed field value, before the timer at `:159`), `commands/moderation/warn.js:72` (after `Warn.create`), `commands/moderation/seewarns.js:60` (reason as field **name**, max 256).
+- **What goes wrong:** the string options have no `setMaxLength`, so Discord allows up to 6000 characters. `EmbedBuilder.addFields` throws for a field value over 1024 or a name over 256 (checked on the installed discord.js). `/jail` with a reason over 1024 characters has already replaced the roles and saved the record, then throws before `setTimeout`: **the user is never released automatically.** `/warn` saves the warning and then reports an error. `/seewarns` fails for any user with a warning reason over ~250 characters.
+- **Fix:** `setMaxLength(500)` on reason options and `truncate()` when building embeds; in `jail.js`, schedule the release before building the reply.
+
+### H12. Startup continues without a database (Verified)
+
+- **Where:** `index.js:227-250`, `:253`.
+- **What goes wrong:** a failed `mongoose.connect` is logged and the bot logs in anyway. Prefix and AFK caches load empty after a 10 s buffering timeout, and every economy, betting, warn and jail command fails (economy commands fail fast: `asPromise()` rejects with the initial connection error). `connectMongo()` is not awaited or caught, so a `client.login` failure is an unhandled rejection.
+- **Fix:** exit with a clear message when the first connection fails (or retry with backoff), and add `.catch()` to `connectMongo()`.
+
+---
+
+## Medium
+
+### M1. Audit executor lookup can pick the wrong action or nothing (Verified)
+
+- **Where:** `utils/auditHelper.js:47-63`, `:74-80`.
+- **What goes wrong:** the 1.2 s cache is keyed by guild only and `pickEntry` ignores `entry.action`. A second channel event of a different type in the same guild within 1.2 s reuses a page fetched for the first type: the event is not logged, or (same channel) the wrong action's executor is shown.
+- **Fix:** key the cache by `guild.id + ':' + type`, and compare `entry.action === type` in `pickEntry`.
+
+### M2. Deleted messages are attributed to their author (Verified)
+
+- **Where:** `events/auditored/messageDelete.js:57`.
+- **What goes wrong:** the embed reads "<@author> eliminó un mensaje" even when a moderator deleted it. The audit log is not queried.
+- **Fix:** query `AuditLogEvent.MessageDelete` for the channel and author, and show the executor when a recent entry matches; otherwise say "author or unknown".
+
+### M3. Ticket handling robustness (Verified)
+
+- **Where:** `events/selectMenuInteraction.js:43-45,58,107-143`, `events/buttonInteraction.js:44-82,121`.
+- **What goes wrong:** the duplicate check is a substring match over every cached channel (`ana` matches `ticket-doubt-anabel`, so `ana` is refused); channel creation is not deferred and has no `.catch()` (see H1); with no category configured the ticket is created at the top level; anyone who can see the ticket (the opener as well as staff) can close it; channels are deleted with no transcript; `console.warn` runs on every claim even with an empty list. Needs runtime check: whether Discord's channel-name normalization changes `.` or legacy usernames, which would also hide a user's own ticket.
+- **Fix:** store open tickets (guild, user, type, channel ID) in MongoDB and check by ID; `deferReply` before creating; restrict close to staff or the opener explicitly; save a transcript before delete.
+
+### M4. `/setwelcome` without `imagen` turns the thumbnail off (Verified)
+
+- **Where:** `commands/utility/setwelcome.js:51,55-59`.
+- **What goes wrong:** `getBoolean()` returns `null` for a missing option, and mongoose 8 keeps `null` in the update (`$set: { image: null }`). Editing only the text silently disables the avatar.
+- **Fix:** only set `image` when the option is not `null`.
+
+### M5. `/say` posts unfiltered mentions (Verified)
+
+- **Where:** `commands/utility/say.js:75`.
+- **What goes wrong:** the text is sent with default `allowedMentions`, so a staff member who lacks Mention Everyone can still ping `@everyone`/`@here` and any role through the bot (if the bot has the permission). Nothing records who used the command. Only `MOD_ROLES` members can run it, which limits the risk.
+- **Fix:** send with `allowedMentions: { parse: [] }` (or only `users`), and log the use to `LOG_CHANNEL_ID`.
+
+### M6. Bet settlement and cancel never defer (Verified)
+
+- **Where:** `commands/economy/bet.js` (no `deferReply` anywhere), `services/betService.js:433-583,596-628`.
+- **What goes wrong:** resolve/cancel do one wallet update and one ledger insert per member inside one transaction. A large market can exceed Discord's 3 s window ("application did not respond", although the settlement committed) and, in the extreme, MongoDB's 60 s transaction lifetime (needs runtime check on the deployment).
+- **Fix:** `deferReply` in resolve and cancel; batch writes with `bulkWrite`/`insertMany`.
+
+### M7. `bet_fee` ledger row double-counts the fee (Verified)
+
+- **Where:** `services/betService.js:537-547`.
+- **What goes wrong:** stakes are already fully debited by `bet_stake`. Market 400 (winner) vs 100: rows -400, -100, +495, `bet_fee` -5 sum to -10, while wallets changed by -5. Per-member sums are fine (`userId: null`); guild-wide reconciliation is off by the fee.
+- **Fix:** treat `bet_fee` as a memo row (exclude from sums) or record the fee with `amount: 0` and a separate `fee` field.
+
+### M8. Warn numbering depends on unsorted queries (Verified)
+
+- **Where:** `commands/moderation/seewarns.js:40`, `commands/moderation/removewarn.js:53`.
+- **What goes wrong:** `find()` without `sort()` has no guaranteed order. `/seewarns` and `/removewarn` run separate queries, so "warn #2" in one is not guaranteed to be #2 in the other (in practice usually insertion order on a small collection). `/seewarns` also fails with more than 25 warnings (embed field limit, verified).
+- **Fix:** `sort({ timestamp: 1, _id: 1 })` in both, and paginate or truncate the list.
+
+### M9. `/unlock` opens channels that were never open (Verified)
+
+- **Where:** `commands/moderation/unlock.js:37`.
+- **What goes wrong:** sets an explicit `SendMessages: true` on `@everyone`, which overrides category-level denies (for example in a read-only announcements channel). `/lock` does not save the previous state. Also, `/lock` does not silence roles that have their own `SendMessages` allow overwrite.
+- **Fix:** on unlock, set `SendMessages: null` (inherit) or restore a state saved by `/lock`.
+
+### M10. Message audit store cannot do its job without partials (Verified)
+
+- **Where:** `index.js:52` (`partials` commented out), `events/auditored/messageDelete.js`, `messageUpdate.js`, `messageBulkDelete.js`.
+- **What goes wrong:** in discord.js 14.27 the delete, update and bulk-delete actions emit only for cached messages. Edits and deletes of messages from before the last restart are never reported, so the stored copies (C7) are never used for them.
+- **Fix:** enable `Partials.Message` (and `Partials.Channel` if needed) and handle partial messages in the listeners; or drop the store.
+
+### M11. `/report` is hardcoded and unthrottled (Verified)
+
+- **Where:** `commands/utility/report.js:39,55-56`.
+- **What goes wrong:** the channel ID and the pinged staff user are hardcoded; `REPORT_CHANNEL_ID` in `config.json` holds a different channel and is read by nothing. Which channel is right is an owner decision. The confirmation is public, the send is not awaited (H1), and there is no cooldown, so one member can flood the staff channel with pings.
+- **Fix:** read the channel from config, ping a role instead of a user, reply ephemerally, add a per-user cooldown.
+
+### M12. `/set_tickets_config` writes a copy of the config outside the repo
+
+- Covered by H4. Listed here as a privacy note: the stray file contains all server IDs; check for and delete it after any use of the command.
+
+### M13. Cache-only member lookups in prefix mode (Verified)
+
+- **Where:** `commands/moderation/ban.js:66`, `kick.js:53`, `jail.js:59`, `free.js:43`, `commands/economy/steal.js:47`, `transfer.js:49`.
+- **What goes wrong:** the guild has more than 50 members, so discord.js does not cache offline members at startup. Slash mode is fine (the option's member is cached before `execute`). In prefix mode a mention is cached too, but a raw user ID of a member the bot has not seen gives "Usuario no encontrado".
+- **Fix:** `await guild.members.fetch(id).catch(() => null)` instead of `cache.get`.
+
+### M14. Prefix and AFK caches are loaded once (Verified)
+
+- **Where:** `services/prefixService.js:35-46`, `services/afkService.js:24-34`.
+- **What goes wrong:** if MongoDB is unavailable at startup, the failure is logged and the caches stay empty until restart: custom prefixes stop working (only the default prefix answers) and stored AFK states are ignored. Nothing retries.
+- **Fix:** retry `load()` when the connection opens (`mongoose.connection.on('connected', ...)`).
+
+---
+
+## Low / cleanup
+
+- **L1. `/help` is hardcoded and incomplete** (Verified) - `commands/utility/help.js:42-47`. Omits `/help`, `/say`, `/setwelcome`, `/set_tickets_config`, `/set_auditory_channel`, `/ban`, `/kick`, `/unlock`, `/removewarn`, `/seejail`, `/jailhistory`. Fix: generate it from `client.commands`.
+- **L2. Unknown slash command gets no reply** (Verified) - `events/interactionCreate.js:53-56`. The user sees "application did not respond". Fix: reply ephemerally "comando no disponible". The slow-response warning (`> 1800 ms`, text "limite 3000ms") measures the whole `execute`, including work after the reply, so it can warn about commands that answered in time.
+- **L3. Slash registration replaces all guild commands on every start** (Verified) - `index.js:207`. Intended by design, but any command added by another tool or by hand is removed. Fix: document it, or register only on demand (a deploy script).
+- **L4. `'ready'` is the deprecated event name** (Verified) - `index.js:182`, `events/youtubeVideos.js:49`. Works on 14.27 with a one-time `DeprecationWarning`; stops firing on discord.js v15. Fix: use `Events.ClientReady`.
+- **L5. Unused `Partials` import** (Verified) - `index.js:40`. Remove it, or enable partials (M10).
+- **L6. Undeclared dependencies** (Verified) - `ms` (`ban.js:20`) resolves to the hoisted `ms@2.1.3` required by `mongoose` and `debug`; `discord-api-types` (`index.js:23`, `events/buttonInteraction.js:10`, `events/selectMenuInteraction.js:11`) to the hoisted 0.38.55 required by discord.js and `@discordjs/builders`. A dependency upgrade can remove them. Fix: add both to `package.json`.
+- **L7. Mixed builder imports** (Verified) - `free.js`, `removewarn.js`, `setprefix.js`, `say.js`, `report.js`, `setAuditoryChannel.js`, `setTicketsConfig.js`, `buttonInteraction.js`, `selectMenuInteraction.js` import builders from `@discordjs/builders`, others from `discord.js`. Works; pick one.
+- **L8. Inconsistent permission models** (Verified) - `/ban` and `/kick` use Discord permissions only; most other moderation commands use `MOD_ROLES`; `/setprefix` and `/bet` use `isStaff()`, which also accepts `OWNER_ID` (by design). `requireStaff()` in `utils/permissions.js` and `getHistory()` in `services/economyService.js` are never called. Fix: use `isStaff()` (or one documented policy) everywhere.
+- **L9. `/warn` has no default member permission** (Verified) - `commands/moderation/warn.js:26-36`. It checks `MOD_ROLES` in code, so it is not a hole, but it is visible to every member, and its denial (and `/removewarn`'s) is public. Fix: add `setDefaultMemberPermissions(ModerateMembers)` and make denials ephemeral.
+- **L10. `walletSchema` `min: 0` is not enforced on updates** (Verified) - `models/walletSchema.js:24`. Mongoose does not run validators on `findOneAndUpdate`/`$inc` by default. Today no path can go negative (`debitWallet` filters on `balance >= amount`), so this is defensive only.
+- **L11. Unsanitized bet text** (Verified) - `services/betService.js:69-90` (outcome labels), `:596-599` (cancel reason). `sanitizeText` is applied to the question and description only. These texts are shown in embeds, which never ping, so the risk is low.
+- **L12. Bet markets stay "open" after `closesAt`** (Verified) - `commands/economy/bet.js:297-340`. Wagers are refused correctly, but `/bet list` and autocomplete show "Abierto" with a close time in the past. Fix: derive the displayed status from `closesAt`.
+- **L13. `/bet list` shows 5 of the newest 10 and the counter caps at 10** (Verified) - `commands/economy/bet.js:299,306`. Owner decision whether to page.
+- **L14. Mentions in embed footers** (Verified) - `commands/economy/bet.js:186,286`: the "Creado por <@id>" footers show raw text; Discord does not render mentions in footers. Use the username.
+- **L15. Unreachable steal fine cap** (Verified math) - `services/economyService.js:468-470`. The amount is capped at 500, so the fine never exceeds 50 and `maxFine: 100` (from PLAN.md) never applies. Also, a target with 25 coins or fewer loses everything on a successful steal (the 25 floor is capped by the balance); PLAN.md allows this. The fine is recorded as `steal_loss`, ambiguous with the victim's loss; a `steal_fine` type would be clearer.
+- **L16. Dead checks** (Verified) - `utils/auditHelper.js:80` (`entry.executorId === entry.target?.botId` is always false), `events/auditored/messageCreate.js:51` (11000 cannot happen without a unique index on `messageID`; needs runtime check for a manually created index), `events/messageCreate.js:130-131` (`execute(message, ...)` fallback unreachable).
+- **L17. `/botinfo` details** (Verified) - `commands/utility/botinfo.js:30,40,47`. Shows `config.PREFIX`, not the guild's prefix; a missing `OWNER_ID` renders as an invalid mention; `setStyle(5)` should be `ButtonStyle.Link`.
+- **L18. Welcome details** (Verified) - `events/guildMemberAdd.js:34` replaces only the first `{usuario}` (use `replaceAll`); `models/welcomeSchema.js` `guildId` is not unique (concurrent upserts can duplicate); `setwelcome.js` does not validate the channel ID.
+- **L19. Typos and debug output** (Verified) - `setTicketsConfig.js:35` "Estable" (should be "Establece"); `jail.js:97` logs the role list; `removewarn.js:54,61,66` log full warn documents; `jail.js:63` hardcodes a persistent role ID (should be a config key); `events/errorCreate.js:26` hardcodes a log channel that differs from `LOG_CHANNEL_ID` (make it a config key; owner decision which one).
+- **L20. `setTicketsConfig.js:59` uses `|` instead of `||`** (Verified) - `category.type` would be read on `null`. Not reachable today (the option is required and the prefix layer rejects missing required options).
+- **L21. Jail history is not a history** (Verified) - `commands/moderation/jailhistory.js`, `models/jailSchema.js`. Records are deleted on release, so `/jailhistory` shows at most the current jail, `timesJailed` restarts at 1, and `activo` is never read or written.
+- **L22. Project hygiene** (Verified) - `package.json` has no `scripts` (no `npm start`) and no `engines` (discord.js 14 needs Node 18+). No tests exist. Line endings: the Git index is uniformly LF and `core.autocrlf=true` normalizes on commit, but the working tree is mixed (some files have CRLF code with LF comment lines added by the documentation pass). Add a `.gitattributes` (`* text=auto eol=lf`) so editors and tools agree.
+
+---
+
+## Dropped or corrected claims
+
+Reported during the documentation pass but not accurate after checking:
+
+- **"`/say` and `/report` crash in DMs"** - not reachable. Slash commands are registered per guild only, and the client has no `DirectMessages` intent, so prefix messages from DMs are never received. Kept only as a latent risk in `docs/utility-commands.md`.
+- **"`/jailhistory` fails with more than 25 embed fields"** - not reachable: a user has at most one jail record at a time (L21). The 25-field limit is real for `/seewarns` (M8).
+- **"Prefix/AFK load failure silently resets the caches"** - the failure is logged; the problem is that nothing retries (M14).
+- **"`/set_tickets_config` write error is swallowed"** - the real problem is worse: the write usually succeeds, at the wrong path (H4).
+- **"Unhandled rejections are just logged"** - on Node 24 they terminate the process (H1). Errors from awaited code inside listeners are caught by discord.js `captureRejections` and reach `errorCreate.js`.
+- **"Ticket: anyone can close"** - narrowed: anyone who can see the ticket channel, which is the opener and staff (M3).
+
+---
+
+## Missing features
+
+- **Moderation:** no `/unban`; no timeout or mute command (Discord's native timeout is not used); no warn escalation or expiry; no lifetime jail history (L21).
+- **Persisted schedules:** jail releases and temporary bans need a stored schedule that is processed at startup and periodically (C4).
+- **Moderation log:** `/warn`, `/kick`, `/ban`, `/jail` and `/lock`/`/unlock` are not recorded in `LOG_CHANNEL_ID` consistently, and none is written to a database collection. Only jail releases and `/free` are logged.
+- **Audit coverage:** no listeners for bans/unbans, kicks/leaves, member role and nickname changes, timeouts, role create/update/delete, guild settings, emojis/stickers, webhooks, invites, voice state, threads and forum posts. `channelUpdate` ignores permission overwrites and topic. See `docs/audit-logs.md`.
+- **Tickets:** no transcripts, no "unclaim", no per-user ticket record in the database.
+- **Welcome:** no way to disable or delete the welcome configuration.
+- **Configuration:** per-guild settings (audit channel, tickets category, report channel) belong in MongoDB rather than a global `config.json` that commands rewrite.
+- **Tests:** none, although PLAN.md lists the economy and betting cases to cover.

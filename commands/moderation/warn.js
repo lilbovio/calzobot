@@ -1,8 +1,28 @@
+/**
+ * @file /warn - Issues a warning to a member, stores it, and notifies the member by DM.
+ *
+ * Usage: /warn usuario:<user> razon:<text>
+ * Permission: any member holding a role listed in config.MOD_ROLES (checked in code). No Discord
+ *             default member permission is set, so the command is visible to everyone in the picker.
+ *
+ * Behavior:
+ *  1. Refuses self-warns.
+ *  2. Checks MOD_ROLES.
+ *  3. Creates a Warns document (userId, guildId, reason, moderatorId, timestamp).
+ *  4. Public embed reply in the channel (not ephemeral).
+ *  5. DM embed to the warned user; failure is only logged to the console.
+ *  No record is written to LOG_CHANNEL_ID.
+ *
+ * Related: /seewarns (list), /removewarn (delete one).
+ */
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Warn = require('../../models/warnSchema');
 const config = require('../../config.json');
 
 module.exports = {
+    /**
+     * Slash command definition: usuario (required user) and razon (required text).
+     */
     data: new SlashCommandBuilder()
         .setName('warn')
         .setDescription('Advierte a un usuario y guarda el warn en la base de datos.')
@@ -15,17 +35,25 @@ module.exports = {
                 .setDescription('Razón de la advertencia.')
                 .setRequired(true)),
 
+    /**
+     * Executes /warn.
+     * @param {import('discord.js').ChatInputCommandInteraction} interaction - The invoking interaction.
+     * @returns {Promise<void>} Resolves after replying and attempting the DM. Errors are caught internally.
+     */
     async execute(interaction) {
         const user = interaction.options.getUser('usuario');
         const reason = interaction.options.getString('razon');
+        /* Self-warn check runs before the permission check. */
         if (user.id === interaction.user.id) {
             return interaction.reply({ content: "❌ No puedes warnearte a ti mismo.", ephemeral: true });
         }
         if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
+            /* Denial reply is not ephemeral in this command. */
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando."});
         }
 
         try {
+            /* Saved before the public reply, so a DB failure yields the error branch and no embed. */
             await Warn.create({
                 userId: user.id,
                 guildId: interaction.guild.id,
@@ -61,6 +89,9 @@ module.exports = {
                 )
                 .setFooter({ text: 'Por favor, respeta las reglas del servidor.' });
 
+            /*
+             * Sent after the public reply. A closed DM or a missing member is only logged and does not fail the command.
+             */
             await user.send({ embeds: [dmEmbed] }).catch(() => {
                 console.log(`No se pudo enviar DM a ${user.tag}.`);
             });

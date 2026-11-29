@@ -1,6 +1,23 @@
+/**
+ * @file /kick - Removes a member from the guild (they can rejoin).
+ *
+ * Usage: /kick usuario:<user> [razon:<text>] [borrar_mensajes:<1-50>]
+ * Permission: Discord "Kick Members" (checked in execute and set as the default member permission).
+ *             MOD_ROLES from config.json is NOT checked.
+ *
+ * Behavior:
+ *  - Optionally bulk-deletes the target's recent messages in the CURRENT channel (last 100 scanned).
+ *  - Calls member.kick(reason). No DM is sent to the user and nothing is logged to LOG_CHANNEL_ID.
+ *  - Kick does not create a Jail or Warn record.
+ *
+ * Errors: caught; the client "error" event is emitted and the user gets a generic ephemeral reply.
+ */
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 
 module.exports = {
+    /**
+     * Slash command definition: usuario (required), razon (optional), borrar_mensajes (1-50, optional).
+     */
     data: new SlashCommandBuilder()
         .setName('kick')
         .setDescription('Expulsa a un usuario del servidor.')
@@ -20,8 +37,14 @@ module.exports = {
                 .setRequired(false))
         .setDefaultMemberPermissions(PermissionFlagsBits.KickMembers),
 
+    /**
+     * Executes /kick.
+     * @param {import('discord.js').ChatInputCommandInteraction} interaction - The invoking interaction.
+     * @returns {Promise<void>} Resolves after replying. Errors are caught internally.
+     */
     async execute(interaction) {
         try {
+            /* Discord-side permission check. MOD_ROLES is not consulted. */
             if (!interaction.member.permissions.has(PermissionFlagsBits.KickMembers)) {
                 return interaction.reply({ content: '❌ No tienes permisos para expulsar usuarios.', ephemeral: true });
             }
@@ -38,6 +61,11 @@ module.exports = {
             if (!member) return interaction.reply({ content: '❌ Usuario no encontrado.', ephemeral: true });
 
             // Borrar mensajes si se especifica
+            /*
+             * Here borrar_mensajes IS a message count (unlike /ban, which multiplies it). Only the messages of the
+             * target found among the last 100 messages in this channel are considered, so fewer may be deleted.
+             * Deletion happens before the kick.
+             */
             if (deleteMessages > 0) {
                 const fetchedMessages = await interaction.channel.messages.fetch({ limit: 100 });
                 const userMessages = fetchedMessages.filter(msg => msg.author.id === user.id).first(deleteMessages);
@@ -45,6 +73,7 @@ module.exports = {
             }
 
             // Expulsar al usuario
+            /* Throws on role-hierarchy or missing-permission errors; the catch block then reports them. */
             await member.kick(reason);
 
             const embed = new EmbedBuilder()

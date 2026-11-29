@@ -1,8 +1,25 @@
+/**
+ * @file /removewarn - Deletes one warning (by its position) from a user's warn list.
+ *
+ * Usage: /removewarn usuario:<user> numero:<integer>
+ * Permission: any member holding a role listed in config.MOD_ROLES (checked in code).
+ *             No Discord default member permission is set.
+ *
+ * Behavior: fetches all Warns documents for the user in this guild, picks the one at position
+ *           "numero" (1-based), deletes it by _id and confirms in the channel. Nothing is logged to
+ *           LOG_CHANNEL_ID.
+ *
+ * Note: the position is based on the order returned by MongoDB (no sort), the same order that /seewarns
+ *       displays. The number is not a stable identifier: it changes after a deletion.
+ */
 const { SlashCommandBuilder } = require('@discordjs/builders');
 const WarnSchema = require('../../models/warnSchema');
 const config = require('../../config.json');
 
 module.exports = {
+    /**
+     * Slash command definition: usuario (required user) and numero (required integer, the warn position).
+     */
     data: new SlashCommandBuilder()
         .setName('removewarn')
         .setDescription('Elimina un warn de un usuario.')
@@ -14,15 +31,25 @@ module.exports = {
             option.setName('numero')
                 .setDescription('Número del warn a eliminar')
                 .setRequired(true)),
+    /**
+     * Executes /removewarn.
+     * @param {import('discord.js').ChatInputCommandInteraction} interaction - The invoking interaction.
+     * @returns {Promise<void>} Resolves after replying. Only the delete step is wrapped in try/catch.
+     */
     async execute(interaction) {
         const user = interaction.options.getUser('usuario');
+        /* Converts the 1-based position shown to moderators into a 0-based array index. */
         const warnIndex = interaction.options.getInteger('numero') - 1;
 
         // Permisos
         if (!interaction.member.roles.cache.some(role => config.MOD_ROLES.includes(role.id))) {
+            /*
+             * Denial reply is NOT ephemeral (other moderation commands use ephemeral: true here).
+             */
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando." });
         }
 
+        /* Unsorted query; array order defines the warn numbers. Full documents are logged to the console. */
         const warns = await WarnSchema.find({ userId: user.id, guildId: interaction.guild.id });
         console.log(`📋 Warns encontrados para ${user.tag} en este servidor:`, warns);
 
@@ -33,6 +60,7 @@ module.exports = {
         const warnToDelete = warns[warnIndex];
         console.log(`🗑️ Eliminando warn con ID: ${warnToDelete._id}`);
 
+        /* Only the delete is protected by try/catch. The lookup above is not. */
         try {
             const result = await WarnSchema.findByIdAndDelete(warnToDelete._id);
             console.log(`✅ Resultado de eliminación:`, result);

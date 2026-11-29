@@ -1,9 +1,19 @@
+/**
+ * @file /steal command: attempts to take coins from another member.
+ *
+ * Usage: /steal usuario:<member>, or the prefix form c!steal @member. The reply is ephemeral.
+ * The odds, amount limits, cooldown and fine are in ECONOMY.steal in services/economyService.js.
+ * The rules are enforced in the service; this file only validates input and formats the reply.
+ */
 const { SlashCommandBuilder, EmbedBuilder } = require('@discordjs/builders');
 const economyService = require('../../services/economyService');
 const { ECONOMY } = economyService;
 const { coin, formatPercent, relativeTimestamp } = require('../../utils/format');
 const { describeError } = require('../../utils/economyErrors');
 
+/**
+ * Slash command definition (data) and handler (execute) for /steal.
+ */
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('steal')
@@ -13,6 +23,15 @@ module.exports = {
             .setDescription('Miembro al que querés robarle.')
             .setRequired(true)),
 
+    /**
+     * Runs one steal attempt and replies privately with the outcome: success (coins stolen) or
+     * failure (fine applied, possibly zero). The cooldown is spent either way.
+     *
+     * Checks done here, before the service: the target must not be a bot, and must be in the guild
+     * member cache. The service then checks self-steal, empty target and cooldown.
+     * @param {import('discord.js').ChatInputCommandInteraction} interaction - Command interaction.
+     * @returns {Promise<import('discord.js').InteractionResponse>} The ephemeral reply.
+     */
     async execute(interaction) {
         if (!interaction.inGuild()) {
             return interaction.reply({ content: '❌ Este comando solo se puede usar en un servidor.', flags: [64] });
@@ -24,6 +43,7 @@ module.exports = {
             return interaction.reply({ content: '❌ No podés robarle monedas a un bot.', flags: [64] });
         }
 
+        /* Membership is checked against the gateway cache, not the API. A member missing from the cache is refused even if they are in the server. */
         if (!interaction.guild.members.cache.has(target.id)) {
             return interaction.reply({ content: '❌ Ese usuario no es miembro del servidor.', flags: [64] });
         }

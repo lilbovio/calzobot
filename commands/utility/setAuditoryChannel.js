@@ -1,11 +1,30 @@
+/**
+ * @file /set_auditory_channel command. Chooses the text channel where audit logs are posted.
+ *
+ * Usage: /set_auditory_channel canal:<text channel>.
+ * The prefix form also works through the compatibility layer, but only for channels in the bot's cache.
+ *
+ * Permissions: none enforced. The command has no default member permissions and no staff check,
+ * so any member can run it. The bot needs ViewChannel and SendMessages in the chosen channel.
+ *
+ * Behavior: checks the channel type (text only, set in the option), checks the bot's permissions
+ * there, then writes AUDITORY_CHANNEL_ID into config.json on disk. The audit code reads the value
+ * from its own in-memory copy of config.json (utils/auditHelper.js and events/auditored/*), which
+ * this command does not refresh: it edits a separate JSON.parse copy, not the cached require() object.
+ * The new channel takes effect only after a restart (verified).
+ *
+ * Database: none. Only config.json is modified.
+ */
 const { SlashCommandBuilder } = require('@discordjs/builders');
 const { ChannelType } = require('discord.js');
 const fs = require('fs');
 const path = require('path');
 
+/* Absolute path built from __dirname, so the file is found regardless of the working directory. */
 const CONFIG_PATH = path.join(__dirname, '..', '..', 'config.json');
 
 module.exports = {
+    /* Slash definition: one required channel option "canal", limited to text channels. */
     data: new SlashCommandBuilder()
         .setName('set_auditory_channel')
         .setDescription('Establece el canal en el que se enviaran los registros de auditoria.')
@@ -16,12 +35,21 @@ module.exports = {
                 .setRequired(true)
         ),
 
+    /**
+     * Runs /set_auditory_channel: validates the channel and the bot's permissions, then saves the channel ID to config.json.
+     *
+     * @param {import('discord.js').ChatInputCommandInteraction} interaction The slash interaction, or the compatibility object in prefix mode.
+     * @returns {Promise<void>} Resolves after the reply is sent.
+     * @throws none. Write errors are logged and answered with an ephemeral message.
+     */
     async execute(interaction) {
+        /* Guard: the permission check below needs a guild. */
         if (!interaction.inGuild()) {
             return interaction.reply({ content: '❌ Este comando solo se puede usar en un servidor.', flags: [64] });
         }
 
         const channel = interaction.options.getChannel("canal");
+        /* Checks the bot's own permissions in the target channel. The caller's permissions are not checked. */
         const permisos = channel.permissionsFor(interaction.guild.members.me);
         if (!permisos?.has(['ViewChannel', 'SendMessages'])) {
             return interaction.reply({ content: '❌ No puedo enviar mensajes a ese canal. Revisá mis permisos ahí.', flags: [64] });
@@ -31,6 +59,7 @@ module.exports = {
             // Antes usaba '../../config.json', que se resuelve contra el cwd del
             // proceso y no contra este archivo: por eso nunca se guardaba.
             const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+            /* Rewrites the whole config.json with 4-space indentation. The running process keeps its cached copy until restart. */
             config.AUDITORY_CHANNEL_ID = channel.id;
             fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 4), 'utf8');
         } catch (err) {
