@@ -41,11 +41,17 @@ not fatal.
 
 Promises that are **not awaited** (for example `channel.delete()`, `logChannel.send()`,
 `interaction.reply()` without `await`) and code inside `setTimeout`/`setInterval`
-callbacks are outside that mechanism. Their rejections are unhandled rejections, and
-on Node 15+ the default mode (`--unhandled-rejections=throw`) terminates the process.
-The bot runs on Node 24 and registers no `process.on('unhandledRejection')` handler, so
-any such failure (a closed DM, a missing permission, a deleted channel) takes the whole
-bot down, together with every in-memory timer (jail releases, temporary bans).
+callbacks are outside that mechanism. Their rejections are unhandled rejections. On
+Node 15+ the default would terminate the process, so `index.js` registers a
+`process.on('unhandledRejection')` logger that prints `[unhandledRejection]` and the
+error and keeps the bot running. It is a safety net: the listeners in this folder
+await or `.catch()` their Discord calls. There is deliberately no `uncaughtException`
+handler. A failed `client.login()` at startup is not left to the logger: `index.js`
+catches it and exits with code 1.
+
+`events/moderationScheduler.js` listens to `Events.ClientReady` once and starts
+`services/moderationScheduler.js`, which releases expired jails and lifts expired
+temporary bans every minute (see [moderation.md](moderation.md), section 4.3).
 
 Event listeners that are not in `events/` are in `index.js`: a `ready` listener that
 logs the startup message and registers slash commands with the REST API, and the
@@ -71,6 +77,7 @@ firing on discord.js v15. Switching both to `Events.ClientReady` is a safe chang
 | `events/guildMemberAdd.js` | `guildMemberAdd` | `on` | Welcome embed for new members, from the database |
 | `events/youtubeVideos.js` | `ready` | `once` | Polls YouTube every 5 minutes and announces new uploads |
 | `events/errorCreate.js` | `error` | `on` | Logs client errors to the console and to a log channel |
+| `events/moderationScheduler.js` | `clientReady` | `once` | Starts the moderation scheduler (jail releases, temporary-ban expiries) |
 | `events/auditored/channelCreate.js` | `channelCreate` | `on` | Audit embed for new channels |
 | `events/auditored/channelDelete.js` | `channelDelete` | `on` | Audit embed for deleted channels |
 | `events/auditored/channelUpdate.js` | `channelUpdate` | `on` | Audit embed for name, category, NSFW, slowmode, bitrate and user-limit changes |
@@ -123,7 +130,8 @@ Notes:
    - Otherwise: logs the response time.
    - The subcommand name, if any, is included in the log line.
 4. On error, replies with a generic error message, or follows up if the command
-   already replied or deferred.
+   already replied or deferred. Both calls have a `.catch`, so an expired interaction
+   does not throw out of the handler.
 
 ## `buttonInteraction.js` (ticket buttons)
 
@@ -144,9 +152,10 @@ ticket creation: other staff can still read the ticket, but not write. Members w
 `Administrator`, and the ticket opener (own member overwrite), are unaffected. There is
 no unclaim.
 
-No try/catch wraps these handlers. Awaited failures go to the client `error` event; the
-un-awaited `reply`, `delete` and `update` calls produce unhandled rejections (see "What
-happens to errors in listeners").
+The handlers run inside one try/catch and await their Discord calls. On error the
+failure is logged and the user gets an ephemeral "Ocurrió un error al procesar este
+botón" (a follow-up if the button was already answered). The one fire-and-forget call,
+deleting the confirmation message on cancel, has its own `.catch`.
 
 ## `selectMenuInteraction.js` (ticket creation)
 
@@ -165,11 +174,12 @@ happens to errors in listeners").
      history, reactions and similar.
    - The opener: the same permissions.
    - `@everyone`: denied `ViewChannel`.
-4. Replies to the user with the channel mention (ephemeral), then posts an embed with
-   Claim and Close buttons in the new channel.
+4. Edits the reply with the channel mention, then posts an embed with Claim and Close
+   buttons in the new channel (a failed post is only logged).
 
-The channel is created before the reply, and the interaction is not deferred. See the
-known issues below.
+The interaction is deferred (ephemeral) before step 2, so channel creation can take
+longer than Discord's 3-second limit, and every answer is an `editReply`. A failure
+after the deferral is logged and the user gets "Ocurrió un error al crear tu ticket".
 
 ## `messageCreate.js` (AFK and prefix commands)
 
@@ -251,27 +261,18 @@ cached.
 
 ## Known issues
 
-These are also listed in the code comments where relevant. They are not fixed here.
+These are also listed in the code comments where relevant. The last item records what was fixed.
 
 - `youtubeVideos.js`: the 5-minute interval may exceed the default daily YouTube quota,
   and the first poll after every restart re-announces the latest video.
 - `youtubeVideos.js`: `lastVideoId` is set before the send, so a failed send is not
   retried.
-- `selectMenuInteraction.js`: the ticket channel is created before the interaction is
-  answered, without `deferReply()`, and without a `.catch()`. If creation is slow or
-  fails, the user gets no reply.
-- `buttonInteraction.js`: channel and message deletes and the `update()` call are not
-  awaited, and there is no try/catch. An error becomes an unhandled promise rejection,
-  which terminates the process.
 - `guildMemberAdd.js`: the database read is not wrapped in try/catch (goes to the client
-  `error` event); the send is not awaited (unhandled rejection, terminates the process).
-- `interactionCreate.js`: an unknown command gets no reply. The error branch's reply is
-  not wrapped, so an expired interaction rejects inside the catch.
-- `errorCreate.js`: hardcoded channel ID. The send is not awaited.
+  `error` event). The send is not awaited but has a `.catch`.
+- `interactionCreate.js`: an unknown command gets no reply.
+- `errorCreate.js`: hardcoded channel ID. The send is not awaited but has a `.catch`.
 - `messageCreate.js`: the AFK and prefix handling run on the same event. A guild-specific
   prefix replaces the defaults in that guild.
-- Unhandled rejections: `index.js` has no `unhandledRejection` handler. Verified on the
-  installed Node.js 24: an unhandled rejection prints the error and exits the process
-  with code 1. Every un-awaited, uncaught Discord call listed above is therefore a
-  potential crash. A supervisor (pm2, systemd, the host's restart policy) is the only
-  thing that brings the bot back, and in-memory timers are lost.
+- Unhandled rejections are logged by `index.js` and no longer stop the bot (fixed in
+  `fix/moderation-reliability`, H1). The ticket events, `guildMemberAdd.js`,
+  `errorCreate.js` and `interactionCreate.js` were fixed in the same branch.

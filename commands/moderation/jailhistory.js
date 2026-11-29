@@ -4,7 +4,7 @@
  * Usage: /jailhistory usuario:<user>
  * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff).
  *
- * Important: /free and the release timer DELETE the Jail record, so this command only ever shows
+ * Important: /free and the moderation scheduler DELETE the Jail record, so this command only ever shows
  * the current (not yet released) jail, at most one entry. There is no persisted history beyond that;
  * the only cumulative counter is timesJailed, shown by /seejail.
  */

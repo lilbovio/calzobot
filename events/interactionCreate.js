@@ -82,12 +82,12 @@ module.exports = {
             const elapsed = Date.now() - startedAt;
             console.error(`[interaccion] /${interaction.commandName} fallo tras ${elapsed}ms:`, error);
             /* Fallback error message. If the command already replied or deferred,
-               a follow-up is used; otherwise a direct reply. Neither call is
-               wrapped in a try/catch, so an expired interaction rejects here. */
+               a follow-up is used; otherwise a direct reply. The interaction may
+               have expired, so each call is caught: this handler must never throw. */
             if (interaction.replied || interaction.deferred) {
-                await interaction.followUp({ content: '\u274C Ocurri\u00F3 un error al ejecutar el comando.', ephemeral: true });
+                await interaction.followUp({ content: '\u274C Ocurri\u00F3 un error al ejecutar el comando.', ephemeral: true }).catch(console.error);
             } else {
-                await interaction.reply({ content: '\u274C Ocurri\u00F3 un error al ejecutar el comando.', ephemeral: true });
+                await interaction.reply({ content: '\u274C Ocurri\u00F3 un error al ejecutar el comando.', ephemeral: true }).catch(console.error);
             }
         }
     }

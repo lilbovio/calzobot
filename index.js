@@ -6,6 +6,9 @@
  */
 require('dotenv').config();
 
+/* Safety net: on Node 15+ an unhandled promise rejection terminates the process. This handler logs it instead, so one failed Discord call (a closed DM, a deleted channel, a missing permission) does not stop the bot. There is deliberately no uncaughtException handler: continuing after a synchronous crash is unsafe. */
+process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason));
+
 /* Environment variables that must be set (see docs/configuration.md). A value that starts with "replace_with_" counts as missing (placeholder still in .env). Missing values throw synchronously before anything connects. */
 const requiredEnvVars = ['DISCORD_TOKEN', 'MONGO_URI', 'YOUTUBE_API_KEY'];
 const missingEnvVars = requiredEnvVars.filter(name =>
@@ -188,8 +191,8 @@ client.once('ready', async () => {
             .setTitle("✅ Bot Encendido")
             .setDescription(`**Funcionando correctamente**\n📌 **Cargados:** ${client.commands.size} comandos\n📶 **Ping:** ${client.ws.ping}ms`)
             .setTimestamp(); 
-        /* The promise is not awaited and has no catch. A failed send becomes an unhandled promise rejection. */
-        logChannel.send({ embeds: [embed] });
+        /* Not awaited. A failed send is logged by the catch instead of becoming an unhandled rejection. */
+        logChannel.send({ embeds: [embed] }).catch(console.error);
     }
     client.user.setPresence({
         activities: [{ name: 'Nuevo sistema de economia, juegalo!', type: 0 }], // Cambia el nombre del estado
@@ -221,8 +224,8 @@ client.once('ready', async () => {
  * A failed MongoDB connection is logged but does NOT stop startup: the bot logs in and continues
  * without a database (see the comment in the transactions block for the consequences).
  * @returns {Promise<void>}
- * @throws Does not throw for database errors. Errors from client.login() reject the returned promise,
- * which nobody awaits (see the last line of this file).
+ * @throws Does not throw for database errors. Errors from client.login() reject the returned promise;
+ * the caller at the end of this file logs them and exits with code 1.
  */
 async function connectMongo() {
     try {
@@ -249,5 +252,8 @@ async function connectMongo() {
     await client.login(config.TOKEN);
 }
 
-/* Start the bot. The promise is not awaited. MongoDB failures are logged and startup continues; a client.login() failure (for example an invalid token) is an unhandled rejection, which terminates the process on Node 15+. */
-connectMongo();
+/* Start the bot. MongoDB failures are logged inside connectMongo() and startup continues (see H12 in docs/known-issues.md). Anything that still rejects, in practice a client.login() failure such as an invalid token, exits with code 1 so a process manager restarts the bot instead of leaving it running without a Discord connection. */
+connectMongo().catch((err) => {
+    console.error('❌ Error fatal al iniciar el bot:', err);
+    process.exit(1);
+});

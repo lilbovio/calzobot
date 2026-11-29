@@ -41,7 +41,7 @@ module.exports = {
      * Runs /say: validates the caller and the target channel, then sends the message.
      *
      * @param {import('discord.js').ChatInputCommandInteraction} interaction The slash interaction, or the compatibility object in prefix mode.
-     * @returns {Promise<void>} Resolves after the confirmation reply. Rejections are not caught.
+     * @returns {Promise<void>} Resolves after the confirmation reply. Rejections (for example a failed send) are not caught here; events/interactionCreate.js sends a generic error reply.
      * @throws {TypeError} In prefix mode, if the channel is not in the cache: the placeholder object has no isSendable method.
      */
     /**
@@ -76,8 +76,8 @@ module.exports = {
             ? { parse: ['users', 'roles', 'everyone'] }
             : { parse: ['users'] };
 
-        /* Not awaited and not caught: a failed send is not reported to the user, but the confirmation below is still sent. */
-        targetChannel.send({ content: mensaje, allowedMentions });
+        /* Awaited before the confirmation, so a failed send is not reported as success. The error reaches events/interactionCreate.js. */
+        await targetChannel.send({ content: mensaje, allowedMentions });
 
         await interaction.reply({ content: "Mensaje enviado en " + targetChannel.toString(), flags: MessageFlags.Ephemeral });
     }

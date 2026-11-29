@@ -51,8 +51,8 @@ module.exports = {
             .setTimestamp();
 
         /* The channel ID and the mentioned user ID are hardcoded. The channel ID differs from REPORT_CHANNEL_ID in config.json, which this file never reads.
-           Not awaited and not caught: a failed send becomes an unhandled rejection, and the confirmation below is still sent. */
-        reportChannel.send({ content: `<@848838967620403200>`, embeds: [embed] });
-        interaction.reply({ content: '✅ Reporte enviado correctamente.'});
+           Awaited before the confirmation, so a failed send is not reported as success. The error reaches events/interactionCreate.js. */
+        await reportChannel.send({ content: `<@848838967620403200>`, embeds: [embed] });
+        await interaction.reply({ content: '✅ Reporte enviado correctamente.'});
     }
 };
