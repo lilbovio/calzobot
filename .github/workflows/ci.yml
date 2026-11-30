@@ -79,3 +79,38 @@ jobs:
             echo "::error file=CHANGELOG.md::Every change must be documented. Add an entry under [Unreleased] in CHANGELOG.md, or add the 'skip-changelog' label for changes that need no entry."
             exit 1
           fi
+
+  dashboard:
+    name: Dashboard (Node ${{ matrix.node }})
+    # Runs on every push and pull request. The dashboard is a separate app in dashboard/ with its own package.json.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check frontend
+        run: npx tsc -p web --noEmit
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Security tests
+        run: npm test
+
+      - name: Audit production dependencies (blocks on high and critical)
+        run: npm audit --omit=dev --audit-level=high
