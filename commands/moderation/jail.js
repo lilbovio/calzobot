@@ -4,13 +4,15 @@
  * Usage: /jail usuario:<user> tiempo:<Xd|Xh|Xm> [razon:<text>]
  * Permission: staff (isStaff: the owner or a MOD_ROLES role, checked in execute) AND Discord "Moderate Members"
  *             (default member permission, enforced by Discord for slash commands and by
- *             utils/interactionCompat.js for prefix commands). The command does not verify role hierarchy.
+ *             utils/interactionCompat.js for prefix commands). The target must pass checkModerationTarget() (role hierarchy,
+ *             owner and bot capability), checked before any change.
  *
  * How the jail system works (end to end):
  *  1. A NEW jail: snapshot the member's current role IDs into rolesPrevios (saved to MongoDB, model "Jail").
  *  2. Validate the input and build the reply embed. Nothing is changed yet.
- *  3. Save the Jail record first, then replace the roles with [JAIL_ROLE_ID] (+ the hardcoded persistent role if
+ *  3. Save the Jail record first, then replace the roles with jailRoleIds() (the jail role, plus the persistent role if
  *     the member has it). If the role change fails, the record change is undone and the user gets an error.
+ *     A member who leaves and rejoins while jailed gets the same roles back from events/jailRejoin.js.
  *  4. An EXISTING jail (re-jailed while still jailed): rolesPrevios is kept (it holds the ORIGINAL roles). Only
  *     liberacion, razon and timesJailed change, and the jail roles are set again if the jail role is missing or
  *     other (non-managed) roles were given back by hand.
@@ -22,8 +24,9 @@
  */
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const Jail = require('../../models/jailSchema');
-const { isStaff } = require('../../utils/permissions');
+const { isStaff, checkModerationTarget, fetchTargetMember } = require('../../utils/permissions');
 const { truncate } = require('../../utils/format');
+const { jailRoleIds, PERSISTENT_ROLE_ID } = require('../../services/moderationScheduler');
 
 /* Longest allowed sentence: 365 days, in milliseconds. */
 const MAX_JAIL_MS = 365 * 24 * 60 * 60 * 1000;
@@ -65,12 +68,8 @@ module.exports = {
         const user = interaction.options.getUser('usuario');
         const tiempoStr = interaction.options.getString('tiempo');
         const razon = interaction.options.getString('razon') || 'No especificada';
-        const jailRoleId = require('../../config.json').JAIL_ROLE_ID;
-        const member = interaction.guild.members.cache.get(user.id);
-        /*
-         * Hardcoded role ID (<PERSISTENT_ROLE_ID>) that is kept while jailed. Not in config.json.
-         */
-        const ROLE_PERSISTENTE = '1338628605231501413';
+        /* Cache first, then the API. Non-members are null (refused below); other lookup errors (network) throw to the command handler's generic error reply. */
+        const member = await fetchTargetMember(interaction.guild, user.id);
 
         if (user.id === interaction.user.id) {
             return interaction.reply({ content: "❌ No puedes jailearte a ti mismo.", ephemeral: true });
@@ -79,6 +78,14 @@ module.exports = {
         if (!member) {
             return interaction.reply({ content: '❌ No se pudo encontrar al usuario.', ephemeral: true });
         }
+
+        /* Role hierarchy, owner and bot-capability checks. Runs before any database or role change. */
+        const hierarchy = checkModerationTarget(interaction.member, member, { action: 'jail' });
+        if (!hierarchy.ok) {
+            return interaction.reply({ content: `❌ ${hierarchy.reason}`, ephemeral: true });
+        }
+
+        const jailRoleId = require('../../config.json').JAIL_ROLE_ID;
 
         // 🔹 Convertir el tiempo ingresado a milisegundos
         /*
@@ -140,7 +147,7 @@ module.exports = {
              * Re-apply the jail state if it was undone by hand (jail role missing, or other non-managed roles given
              * back). rolesPrevios is not touched, so the release still restores the ORIGINAL roles.
              */
-            const estadoJail = member.roles.cache.has(ROLE_PERSISTENTE) ? [jailRoleId, ROLE_PERSISTENTE] : [jailRoleId];
+            const estadoJail = jailRoleIds(member.roles.cache.has(PERSISTENT_ROLE_ID));
             const fueraDeJail = member.roles.cache.some(r => r.id !== interaction.guild.id && !r.managed && !estadoJail.includes(r.id));
 
             try {
@@ -167,9 +174,7 @@ module.exports = {
              * Every other role is removed, including managed roles (bots, boosters) that Discord will not let
              * the bot change, which makes roles.set fail.
              */
-            const nuevosRoles = member.roles.cache.has(ROLE_PERSISTENTE)
-                ? [jailRoleId, ROLE_PERSISTENTE]
-                : [jailRoleId];
+            const nuevosRoles = jailRoleIds(member.roles.cache.has(PERSISTENT_ROLE_ID));
 
             const registro = await Jail.create({
                 userId: user.id,

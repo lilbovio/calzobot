@@ -257,20 +257,65 @@ client.once('ready', async () => {
 // Conectar a MongoDB antes de iniciar sesión: los servicios de economía
 // requieren transacciones, así que no tiene sentido aceptar comandos sin base de datos.
 /**
- * Connects to MongoDB, checks whether the deployment supports transactions, loads the prefix and
- * AFK caches, and then logs the Discord client in.
- * A failed MongoDB connection is logged but does NOT stop startup: the bot logs in and continues
- * without a database (see the comment in the transactions block for the consequences).
+ * Connects mongoose to MongoDB, retrying the initial connection with exponential backoff.
+ *
+ * Why (H12, docs/known-issues.md): if the bot logged in without a database, every economy, betting, warn
+ * and jail command would fail with buffering timeouts. So the initial connection is retried (5 attempts,
+ * waits of 5 s, 10 s, 20 s and 40 s between them) and, if every attempt fails, the last error is thrown.
+ * The caller then exits the process with code 1 so a process manager can restart it.
+ * Only the initial connect is retried: after the first successful connect mongoose reconnects by itself.
+ * @param {string} uri MongoDB connection string (config.MONGO_URI).
+ * @returns {Promise<void>} Resolves once mongoose is connected.
+ * @throws {Error} The error of the last attempt, after all attempts failed.
+ */
+async function connectMongoWithRetry(uri) {
+    const MAX_ATTEMPTS = 5;
+    /* Wait after failed attempt 1, 2, 3 and 4. There is no wait after the last attempt. */
+    const RETRY_DELAYS_MS = [5000, 10000, 20000, 40000];
+    let srvHintShown = false;
+
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        try {
+            /* Fail after 10 s if no server answers. */
+            await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
+            return;
+        } catch (err) {
+            console.error(`❌ Intento ${attempt} de ${MAX_ATTEMPTS} para conectar a MongoDB falló: ${err.message}`);
+            if (!srvHintShown && String(err.message).includes('querySrv')) {
+                srvHintShown = true;
+                console.warn('⚠️ Falló la consulta DNS SRV del URI mongodb+srv://. Si el router no responde consultas SRV, configurá MONGO_DNS_SERVERS=1.1.1.1,8.8.8.8 en .env (ver docs/configuration.md).');
+            }
+            if (attempt === MAX_ATTEMPTS) {
+                console.error(`❌ No se pudo conectar a MongoDB después de ${MAX_ATTEMPTS} intentos; el bot se detiene.`);
+                throw err;
+            }
+            const delay = RETRY_DELAYS_MS[attempt - 1];
+            console.warn(`⏳ Reintentando en ${delay / 1000} s...`);
+            await new Promise(resolve => setTimeout(resolve, delay));
+        }
+    }
+}
+
+/**
+ * Connects to MongoDB (with retries, see connectMongoWithRetry), checks whether the deployment supports
+ * transactions, loads the prefix and AFK caches, and then logs the Discord client in.
+ * If the initial connection fails after all retries, the function rejects and the bot does not log in.
+ * Later outages do not stop the bot: the 'disconnected' and 'reconnected' listeners below only report them,
+ * and mongoose reconnects by itself.
  * @returns {Promise<void>}
- * @throws Does not throw for database errors. Errors from client.login() reject the returned promise;
- * the caller at the end of this file logs them and exits with code 1.
+ * @throws Rejects when the initial MongoDB connection fails after all retries, or when client.login()
+ * fails. The caller at the end of this file logs the error and exits with code 1.
  */
 async function connectMongo() {
-    try {
-        /* Fail after 10 s if no server answers. The error is caught below, so startup continues without a database. */
-        await mongoose.connect(config.MONGO_URI, { serverSelectionTimeoutMS: 10000 });
-        console.log('✅ Conectado a MongoDB');
+    await connectMongoWithRetry(config.MONGO_URI);
+    console.log('✅ Conectado a MongoDB');
 
+    /* Registered once, here, after the initial connect. Later outages are visible in the log; mongoose reconnects by itself. */
+    mongoose.connection.on('disconnected', () => console.warn('⚠️ MongoDB desconectado; mongoose reintentará automáticamente'));
+    mongoose.connection.on('reconnected', () => console.log('✅ MongoDB reconectado'));
+
+    /* A failed hello check is only logged: the connection itself is already up. */
+    try {
         /* hello reports setName for replica sets and msg "isdbgrid" for sharded clusters (mongos). A standalone server matches neither, and it cannot run the multi-document transactions used by the economy and betting services. */
         const hello = await mongoose.connection.db.admin().command({ hello: 1 });
         const supportsTransactions = Boolean(hello.setName) || hello.msg === 'isdbgrid';
@@ -280,10 +325,7 @@ async function connectMongo() {
             console.warn('⚠️ MongoDB parece ser un deployment standalone: las transacciones de economía y apuestas van a fallar. Configuralo como replica set.');
         }
     } catch (err) {
-        console.error('❌ Error al conectar a MongoDB:', err.message);
-        if (String(err.message).includes('querySrv')) {
-            console.warn('⚠️ Falló la consulta DNS SRV del URI mongodb+srv://. Si el router no responde consultas SRV, configurá MONGO_DNS_SERVERS=1.1.1.1,8.8.8.8 en .env (ver docs/configuration.md).');
-        }
+        console.warn('⚠️ No se pudo consultar el tipo de deployment de MongoDB:', err.message);
     }
 
     /* Load the per-guild prefixes stored in MongoDB. If the database is down the defaults from config.json are used. */
@@ -293,7 +335,7 @@ async function connectMongo() {
     await client.login(config.TOKEN);
 }
 
-/* Start the bot. MongoDB failures are logged inside connectMongo() and startup continues (see H12 in docs/known-issues.md). Anything that still rejects, in practice a client.login() failure such as an invalid token, exits with code 1 so a process manager restarts the bot instead of leaving it running without a Discord connection. */
+/* Start the bot. If MongoDB is still unreachable after all retries, connectMongo() rejects and the bot never logs in. Any rejection, a failed MongoDB connection or a client.login() failure such as an invalid token, exits with code 1 so a process manager restarts the bot. */
 connectMongo().catch((err) => {
     console.error('❌ Error fatal al iniciar el bot:', err);
     process.exit(1);

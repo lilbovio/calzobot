@@ -13,8 +13,15 @@
  *  - start(client):          called once from events/moderationScheduler.js on ready. Idempotent.
  *  - processDue(client):     one pass over every due record. Called by start() on each tick.
  *  - releaseJail(guild, record, { reason }): releases one jail; shared with commands/moderation/free.js.
+ *  - applyJailState(member, record): puts a jailed member back into the jail roles; used by
+ *    events/jailRejoin.js when a jailed member rejoins.
+ *  - jailRoleIds(hasPersistent) and PERSISTENT_ROLE_ID: the jail role list, shared with jail.js.
+ *
+ * While the database is disconnected, a tick is skipped (one warning when it goes down, one when it is back),
+ * so an outage does not produce an error every minute.
  */
 const { EmbedBuilder } = require('discord.js');
+const mongoose = require('mongoose');
 const Jail = require('../models/jailSchema');
 const TempBan = require('../models/tempBanSchema');
 const config = require('../config.json');
@@ -31,6 +38,56 @@ let timer = null;
 
 /* True while a processDue() pass is running. A tick that finds it set is skipped, so passes never overlap. */
 let running = false;
+
+/* Role kept while jailed. Hardcoded role ID (not in config.json); commands/moderation/jail.js uses it too. */
+const PERSISTENT_ROLE_ID = '1338628605231501413';
+
+/* True while the scheduler is paused because MongoDB is disconnected. Used to log the pause and the resume once each. */
+let dbPaused = false;
+
+/**
+ * Returns the role IDs a jailed member must have: the jail role, plus the persistent role when the member keeps it.
+ * @param {boolean} hasPersistent true when the member has PERSISTENT_ROLE_ID.
+ * @returns {string[]} [JAIL_ROLE_ID] or [JAIL_ROLE_ID, PERSISTENT_ROLE_ID].
+ */
+function jailRoleIds(hasPersistent) {
+    return hasPersistent ? [config.JAIL_ROLE_ID, PERSISTENT_ROLE_ID] : [config.JAIL_ROLE_ID];
+}
+
+/**
+ * Sets a member's roles to the jail state (jailRoleIds). Used when a jailed member rejoins the server. The
+ * record is only read: record.rolesPrevios is never changed, so the release still restores the original roles.
+ * @param {import('discord.js').GuildMember} member Member to jail again.
+ * @param {{ userId: string, guildId: string }} record Jail record the member is serving (used for the log message).
+ * @returns {Promise<boolean>} true when roles.set succeeded. false when it failed (for example the bot's role is too low);
+ *          the error is logged with console.error.
+ */
+async function applyJailState(member, record) {
+    try {
+        await member.roles.set(jailRoleIds(member.roles.cache.has(PERSISTENT_ROLE_ID)));
+        return true;
+    } catch (err) {
+        console.error(`No se pudo volver a aplicar el rol de Jail a ${record.userId} en ${record.guildId}:`, err);
+        return false;
+    }
+}
+
+/**
+ * Checks the database connection for one tick and logs only the transitions: the first tick that finds it down
+ * logs the pause, and the first tick that finds it up again logs the resume.
+ * @returns {boolean} true when mongoose reports readyState 1 (connected). false means the tick must be skipped.
+ */
+function databaseIsUp() {
+    const up = mongoose.connection.readyState === 1;
+    if (!up && !dbPaused) {
+        dbPaused = true;
+        console.warn('Planificador en pausa: MongoDB desconectado.');
+    } else if (up && dbPaused) {
+        dbPaused = false;
+        console.log('Planificador reanudado: MongoDB conectado.');
+    }
+    return up;
+}
 
 /**
  * Releases one jailed member: restores the roles saved in record.rolesPrevios, deletes the Jail record,
@@ -163,8 +220,8 @@ async function processDue(client) {
 
 /**
  * Starts the periodic scheduler: one pass right away, then one every CHECK_INTERVAL_MS. Calling it again does
- * nothing, so only one interval exists. A tick that starts while a pass is still running is skipped. Errors
- * inside a tick are logged and never escape the interval.
+ * nothing, so only one interval exists. A tick that starts while a pass is still running is skipped, and so is a
+ * tick while MongoDB is disconnected (see databaseIsUp). Errors inside a tick are logged and never escape the interval.
  * @param {import('discord.js').Client} client Logged-in client, passed on to processDue().
  * @returns {void}
  */
@@ -173,6 +230,7 @@ function start(client) {
 
     const tick = async () => {
         if (running) return;
+        if (!databaseIsUp()) return;
         running = true;
         try {
             await processDue(client);
@@ -187,4 +245,4 @@ function start(client) {
     timer = setInterval(tick, CHECK_INTERVAL_MS);
 }
 
-module.exports = { start, processDue, releaseJail };
+module.exports = { start, processDue, releaseJail, applyJailState, jailRoleIds, PERSISTENT_ROLE_ID };
