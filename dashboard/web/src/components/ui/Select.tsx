@@ -75,10 +75,7 @@ export function Select({
           {selectedOption?.leading}
           <span className={cn("min-w-0 flex-1 truncate", !selectedOption && "text-fg-muted")}>
             {selectedOption ? (
-              <>
-                {selectedOption.label}
-                {selectedOption.group ? <span className="text-fg-muted"> · {selectedOption.group}</span> : null}
-              </>
+              selectedOption.label
             ) : value ? (
               "Elemento no disponible"
             ) : (

@@ -18,6 +18,15 @@ export const NAV_ITEMS: NavItem[] = [
   { to: "/canales", label: "Canales y roles", shortLabel: "Canales", icon: Hash },
   { to: "/tickets", label: "Tickets", icon: Ticket },
   { to: "/bienvenida", label: "Bienvenida", icon: Sparkles },
-  { to: "/prefijo", label: "Prefijo y YouTube", shortLabel: "Prefijo", icon: SlidersHorizontal },
+  { to: "/prefijo", label: "Prefijo y YouTube", icon: SlidersHorizontal },
   { to: "/actividad", label: "Actividad", icon: History },
 ];
+
+/** Routes shown as primary tabs in the phone tab bar. */
+const PRIMARY_ROUTES = ["/", "/moderacion", "/canales", "/actividad"];
+
+/** Entries shown directly in the phone tab bar, in display order. */
+export const PRIMARY_ITEMS: NavItem[] = NAV_ITEMS.filter(item => PRIMARY_ROUTES.includes(item.to));
+
+/** Entries that sit behind the phone "Más" tab. */
+export const MORE_ITEMS: NavItem[] = NAV_ITEMS.filter(item => !PRIMARY_ROUTES.includes(item.to));
