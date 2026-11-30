@@ -110,11 +110,13 @@ module.exports = {
                     ]
                 });
 
-                /* Creates the channel. A failure is caught below and reported to the user. */
+                /* Creates the channel. The topic stores the opener's ID as "ticket-owner:<userId>"; events/buttonInteraction.js
+                   reads it to let the opener close the ticket. A failure is caught below and reported to the user. */
                 const textChannel = await guild.channels.create({
                     name: "ticket-" + value + "-" + interaction.user.username,
                     type: ChannelType.GuildText,
                     parent: category,
+                    topic: "ticket-owner:" + user.id,
                     permissionOverwrites: channelMembers
                 });
 

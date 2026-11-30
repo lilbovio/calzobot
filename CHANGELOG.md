@@ -46,6 +46,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 - The moderation scheduler skips its ticks while MongoDB is disconnected and logs one line when it pauses and one when it resumes, instead of an error every minute.
 - `/jail`, `/ban` and `/kick` look the target up with `members.fetch()` (cache first, then the API), so a raw user ID of an uncached member works in prefix mode. Only Unknown Member / Unknown User count as "not in the server"; any other lookup error gives the generic error reply (M13, partly).
 - `ms` is now declared in `package.json` (it was used by `/ban` but only installed as a dependency of other packages).
+- Message audit logs now cover messages that are not in the bot's cache (sent before the last restart, or evicted): `index.js` enables `Partials.Message` and `Partials.Channel`, and the delete and edit listeners read the text and author from the stored copy (M10). Deletes and edits with no stored copy (bot messages, messages older than 14 days) are not logged, to avoid "contenido no disponible" noise. Bulk deletes now count and clean up every deleted message.
+- The `messages` collection has an index on `messageID`, so the audit lookups no longer scan the whole collection.
 
 ### Fixed
 
@@ -56,6 +58,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Discord calls in `index.js`, `events/errorCreate.js`, `events/guildMemberAdd.js`, `events/interactionCreate.js`, the ticket events and the moderation commands are awaited or caught, so a closed DM, deleted channel or missing permission no longer crashes the bot (H1).
 - A jailed member can no longer escape the jail by leaving and rejoining: the jail roles are re-applied on join while the sentence is still running (N3).
 - A failed `mongodb+srv://` lookup (`querySrv` error) now logs a hint pointing to `MONGO_DNS_SERVERS` and `docs/configuration.md`.
+- `/say` in prefix mode no longer throws when the channel argument is a role or an uncached ID; it replies that it cannot send there.
+- `/report` truncates reasons longer than 1,024 characters instead of failing to send.
 
 ### Security
 
@@ -66,6 +70,10 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `/say` only lets callers with Mention Everyone ping `@everyone`, `@here` and roles through the bot. Other staff get user mentions only.
 - `/jail`, `/ban` and `/kick` check role hierarchy before doing anything (`checkModerationTarget()` in `utils/permissions.js`): no self-targeting, the server owner can never be targeted, and the target's highest role must be strictly below the caller's (the server owner and `OWNER_ID` skip this comparison). The bot also refuses up front when its own role cannot act on the target. Before, any staff member could act on someone ranked above them (P1).
 - Moderation commands use one staff check (`isStaff`, owner included). The `/warn` and `/removewarn` denials are now ephemeral. `/seejail` checks before deferring, so a non-staff member gets the denial instead of an error (slash only; prefix `/seejail` still fails, see H7).
+- `/say` checks that the caller can view and write in the target channel (`OWNER_ID` skips the check), and every use is posted to `LOG_CHANNEL_ID` with the caller, the channel and the first 200 characters, without pings (P2).
+- Ticket buttons: only staff (`isStaff`, owner included) can claim; only staff or the member who opened the ticket can close it. New tickets store the opener in the channel topic (`ticket-owner:<userId>`); tickets opened before this deploy can only be closed by staff (P3).
+- `/report` posts to `REPORT_CHANNEL_ID` and pings the `MOD_ROLES` roles instead of a hardcoded channel and user. Mentions in the reason cannot ping anyone. If the channel is not configured, the reporter gets an ephemeral error (P4).
+- Stored message copies (used by the audit log) are kept for 14 days and then removed by a MongoDB TTL index, instead of being kept indefinitely up to an approximate 50,000-document cap (C7).
 
 ### Deploy notes
 
@@ -73,6 +81,11 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Jails made before this deploy are released by the scheduler on its first pass if their time has already passed.
 - The bot now exits (code 1) if MongoDB is unreachable at startup, after about 2 minutes of retries. Run it under a process manager on the host (pm2, a systemd unit with `Restart=always`, or a Docker restart policy) so it is started again; without one it stays down.
 - `/jail`, `/ban`, `/kick` and `/warn` options changed. `index.js` re-registers the slash commands in `GUILD_ID` on every start, so no manual step is needed.
+- Set `REPORT_CHANNEL_ID` in the production `config.json` to the staff reports channel before deploying; without it `/report` refuses with an error. Check that `MOD_ROLES` holds the roles that should be pinged.
+- Old stored messages: on startup the bot gives every stored message without `createdAt` a date taken from its `_id` (MongoDB 4.2 or newer), and the TTL index then removes the ones older than 14 days within about a minute. It runs once and does nothing on later starts. If the console shows the "No se pudo asignar createdAt" warning, run `db.messages.deleteMany({ createdAt: { $exists: false } })` in mongosh.
+- Mongoose creates the TTL index (`createdAt_1`) and the `messageID_1` index on startup; no manual step. If the retention is changed later, the existing TTL index must be changed by hand (see `models/messageSchema.js`).
+- Intents are unchanged (Message Content was already enabled; no change in the Developer Portal). Only partials were added.
+- Tickets opened before this deploy have no opener marker in their topic; only staff can close them.
 
 ## 2026-11-29
 
