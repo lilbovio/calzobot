@@ -94,6 +94,8 @@ Start at **[`docs/README.md`](docs/README.md)**, which indexes everything:
 
 ## How we work
 
+Using an AI coding agent? Its rules are in [`AGENTS.md`](AGENTS.md) (Claude Code loads them through `CLAUDE.md`). They apply to human developers too.
+
 1. **Branch off `master`.** Don't push to `master` directly.
 2. **Make your change** and test it on the test server.
 3. **Add an entry to [`CHANGELOG.md`](CHANGELOG.md)** under `[Unreleased]`, saying what changed in one line for the team.
