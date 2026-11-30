@@ -33,6 +33,12 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Activity log of settings changes (collection `settingschanges`, kept 180 days): who changed which key, from where (`command`, `dashboard`, `import`), old and new value.
 - Bot heartbeat: the bot writes its status (ping, member count, version, last seen) to `botstatuses` every 30 s, so the dashboard can show whether it is online.
 
+- Web dashboard in `dashboard/`, a separate app for staff, signed in with Discord (see `docs/dashboard.md`). Pages: Resumen (bot status and counts), Moderación (jails, temporary bans, warnings), Canales y roles, Tickets, Bienvenida, Prefijo y YouTube (admins edit these settings and the bot applies them without a restart) and Actividad (log of every settings change). Moderators have read-only access.
+- CI job "Dashboard" (Node 22 and 24): `npx tsc -p web --noEmit`, `npm run build`, `npm test` (security tests, no network or MongoDB) and `npm audit --omit=dev --audit-level=high`, which blocks on high or critical advisories. `npm run check:syntax` also checks `.mjs` files and skips `dashboard/web`.
+- `docs/dashboard.md`: pages and roles, architecture, local development (including `VITE_MOCK=1` for UI work without a backend), Discord Developer Portal setup, deployment on bot-hosting.net, security notes and troubleshooting.
+- Deploy: the dashboard is a new app on bot-hosting.net. Set the variables from `dashboard/.env.example` (`PUBLIC_URL=https://calzobot-dashboard.apps.bot-hosting.cloud`, `TRUST_PROXY`, and the `SERVER_PORT` the host gives). In the Discord Developer Portal add both OAuth2 redirect URIs: `https://calzobot-dashboard.apps.bot-hosting.cloud/auth/callback` and `http://localhost:3000/auth/callback`.
+- Deploy order: deploy the bot's settings-in-MongoDB change (`feat/guild-settings-mongo`) before the dashboard. Until the bot has started with it, saving a setting in the dashboard answers 409 `settings_not_initialized`.
+
 ### Changed
 
 - `/set_auditory_channel` and `/set_tickets_config` save to MongoDB instead of `config.json`. `config.json` is no longer written at runtime. While MongoDB is down they answer at once with an error instead of timing out.

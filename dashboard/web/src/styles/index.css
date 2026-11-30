@@ -1,0 +1,172 @@
+@import "tailwindcss";
+
+/*
+ * `dark:` follows the app theme: an explicit data-theme="dark", or the system preference when no theme is forced.
+ * (Tailwind's default only looks at the media query, which ignores the manual toggle.)
+ */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
+}
+
+:root {
+  color-scheme: light;
+  --c-bg: #f5f5f7;
+  --c-fg: #1d1d1f;
+  --c-fg-muted: #5e5e63;
+  --c-glass: rgb(255 255 255 / 0.66);
+  --c-glass-strong: rgb(255 255 255 / 0.82);
+  --c-glass-solid: rgb(255 255 255 / 0.94);
+  --c-glass-border: rgb(255 255 255 / 0.45);
+  --c-hairline: rgb(0 0 0 / 0.08);
+  --c-accent: #0071e3;
+  --c-danger: #d70015;
+  --c-success: #248a3d;
+  --c-shadow: rgb(15 23 42 / 0.12);
+  --c-blob-1: #b9d6ff;
+  --c-blob-2: #ffd5e5;
+  --c-blob-3: #c9f0dc;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --c-bg: #000000;
+    --c-fg: #f5f5f7;
+    --c-fg-muted: #a1a1a6;
+    --c-glass: rgb(28 28 30 / 0.62);
+    --c-glass-strong: rgb(44 44 46 / 0.78);
+    --c-glass-solid: rgb(36 36 38 / 0.95);
+    --c-glass-border: rgb(255 255 255 / 0.1);
+    --c-hairline: rgb(255 255 255 / 0.1);
+    --c-accent: #2997ff;
+    --c-danger: #ff453a;
+    --c-success: #32d74b;
+    --c-shadow: rgb(0 0 0 / 0.5);
+    --c-blob-1: #1c3d6e;
+    --c-blob-2: #4a1d3d;
+    --c-blob-3: #17463a;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --c-bg: #000000;
+  --c-fg: #f5f5f7;
+  --c-fg-muted: #a1a1a6;
+  --c-glass: rgb(28 28 30 / 0.62);
+  --c-glass-strong: rgb(44 44 46 / 0.78);
+  --c-glass-solid: rgb(36 36 38 / 0.95);
+  --c-glass-border: rgb(255 255 255 / 0.1);
+  --c-hairline: rgb(255 255 255 / 0.1);
+  --c-accent: #2997ff;
+  --c-danger: #ff453a;
+  --c-success: #32d74b;
+  --c-shadow: rgb(0 0 0 / 0.5);
+  --c-blob-1: #1c3d6e;
+  --c-blob-2: #4a1d3d;
+  --c-blob-3: #17463a;
+}
+
+@theme inline {
+  --color-bg: var(--c-bg);
+  --color-fg: var(--c-fg);
+  --color-fg-muted: var(--c-fg-muted);
+  --color-glass: var(--c-glass);
+  --color-glass-strong: var(--c-glass-strong);
+  --color-glass-solid: var(--c-glass-solid);
+  --color-glass-border: var(--c-glass-border);
+  --color-hairline: var(--c-hairline);
+  --color-accent: var(--c-accent);
+  --color-danger: var(--c-danger);
+  --color-success: var(--c-success);
+  --color-blob-1: var(--c-blob-1);
+  --color-blob-2: var(--c-blob-2);
+  --color-blob-3: var(--c-blob-3);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif;
+
+  --radius-control: 14px;
+  --radius-card: 22px;
+  --radius-panel: 28px;
+
+  --shadow-glass: inset 0 1px 0 rgb(255 255 255 / 0.35), 0 1px 2px var(--c-shadow), 0 18px 40px -20px var(--c-shadow);
+  --shadow-float: inset 0 1px 0 rgb(255 255 255 / 0.3), 0 2px 6px var(--c-shadow), 0 30px 70px -24px var(--c-shadow);
+
+  --blur-glass: 24px;
+
+  --ease-apple: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Bottom offsets on phones: the tab bar floats above the safe area, the save bar and toasts above the tab bar. */
+  --spacing-tabbar: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
+  --spacing-above-tabbar: calc(env(safe-area-inset-bottom, 0px) + 6rem);
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    @apply bg-bg text-fg font-sans antialiased;
+    min-height: 100dvh;
+  }
+
+  /* Fallback focus ring for anything without its own ring utility. */
+  :focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--c-accent) 30%, transparent);
+  }
+
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.02em;
+  }
+}
+
+@keyframes shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@layer components {
+  .skeleton-shimmer {
+    animation: shimmer 1.8s linear infinite;
+  }
+}
+
+/*
+ * Reduced motion: CSS animations and transitions stop here; framer-motion animations are handled by
+ * <MotionConfig reducedMotion="user"> and useReducedMotion (background blobs, pulses, count-ups).
+ */
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer {
+    animation: none;
+    display: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

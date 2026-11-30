@@ -28,6 +28,10 @@ There are two bots:
 
 Commands work both as slash commands and with the text prefix (default `c!`).
 
+## Dashboard
+
+A web dashboard for staff lives in [`dashboard/`](dashboard/). It is a separate app (Express API and a Vite + React frontend) with its own `package.json` and deployment, at `https://calzobot-dashboard.apps.bot-hosting.cloud`. Admins can change the bot settings (channels, moderator roles, prefix, welcome message, YouTube) and moderators can read jails, temporary bans, warnings and the settings activity log. Sign-in is with Discord. The dashboard shares MongoDB with the bot and depends on the bot's settings-in-MongoDB change being deployed. Setup, deployment and troubleshooting: [`docs/dashboard.md`](docs/dashboard.md).
+
 ## Getting started
 
 ### Requirements
@@ -71,6 +75,7 @@ services/         Business logic with in-memory caches (economy, betting, prefix
 models/           Mongoose schemas
 utils/            Shared helpers (permissions, formatting, slash ↔ prefix adapter, audit lookup)
 scripts/ci/       CI checks
+dashboard/        Web dashboard: Express API (server/) and Vite + React frontend (web/), separate app
 docs/             Project documentation
 ```
 
@@ -80,6 +85,7 @@ Every `.js` file starts with a `/** @file */` comment explaining what it does, a
 
 Start at **[`docs/README.md`](docs/README.md)**, which indexes everything:
 
+- [Web dashboard](docs/dashboard.md): the staff dashboard in `dashboard/`, its roles, local development and deployment.
 - [Architecture](docs/architecture.md): how the bot starts and how commands and events are wired, plus how to add a new command or event.
 - [Configuration](docs/configuration.md), [Utils](docs/utils.md)
 - Features: [Moderation](docs/moderation.md), [Economy](docs/economy.md), [Betting](docs/betting.md), [Utility commands](docs/utility-commands.md), [Events](docs/events.md), [Audit logs](docs/audit-logs.md)
@@ -105,6 +111,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on 
 | Smoke test | Loads every command and event and validates the slash command definitions, without connecting to Discord or MongoDB |
 | CHANGELOG | On PRs, fails if `CHANGELOG.md` wasn't updated (`skip-changelog` label to bypass for trivial changes) |
 | Dependency audit | Reports vulnerable packages (doesn't block yet) |
+| Dashboard | Type check, build, security tests and a blocking audit (high and critical) for `dashboard/`, on Node 22 and 24 |
 
 ### npm scripts
 
