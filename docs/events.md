@@ -83,9 +83,9 @@ firing on discord.js v15. Switching both to `Events.ClientReady` is a safe chang
 | `events/auditored/channelCreate.js` | `channelCreate` | `on` | Audit embed for new channels |
 | `events/auditored/channelDelete.js` | `channelDelete` | `on` | Audit embed for deleted channels |
 | `events/auditored/channelUpdate.js` | `channelUpdate` | `on` | Audit embed for name, category, NSFW, slowmode, bitrate and user-limit changes |
-| `events/auditored/messageCreate.js` | `messageCreate` | `on` | Stores guild messages in the database for later audit (no output) |
-| `events/auditored/messageDelete.js` | `messageDelete` | `on` | Audit embed for deleted messages, using the stored copy |
-| `events/auditored/messageUpdate.js` | `messageUpdate` | `on` | Audit embed for edits (before and after) |
+| `events/auditored/messageCreate.js` | `messageCreate` | `on` | Stores guild messages in the database for later audit (no output; copies expire after 14 days) |
+| `events/auditored/messageDelete.js` | `messageDelete` | `on` | Audit embed for deleted messages, using the stored copy (also for uncached messages, through `Partials.Message`) |
+| `events/auditored/messageUpdate.js` | `messageUpdate` | `on` | Audit embed for edits (before and after; uncached messages use the stored copy) |
 | `events/auditored/messageBulkDelete.js` | `messageBulkDelete` | `on` | Audit summary for bulk deletes (count only) |
 
 ## Interaction routing
@@ -141,10 +141,10 @@ Button `customId`s have the form `ticket_<action>`. Actions:
 
 | customId | Effect |
 | --- | --- |
-| `ticket_close` | Replies with a confirm and cancel pair. Refuses if the bot cannot delete the channel. |
-| `ticket_closeConfirm` | Replies "Cerrando ticket..." and deletes the channel. No transcript is saved. |
+| `ticket_close` | Staff or the ticket opener only. Replies with a confirm and cancel pair. Refuses if the bot cannot delete the channel. |
+| `ticket_closeConfirm` | Staff or the ticket opener only (checked again). Replies "Cerrando ticket..." and deletes the channel. No transcript is saved. |
 | `ticket_closeCancel` | Replies "Continua con el ticket!" and deletes the confirm message. |
-| `ticket_claim` | Staff only (role in `config.MOD_ROLES`). Gives the claimer write access, denies write access to the staff roles, and replaces the buttons with a disabled "claimed by" label and a close button. |
+| `ticket_claim` | Staff only (`isStaff`: `OWNER_ID` or a role in `config.MOD_ROLES`). Gives the claimer write access, denies write access to the staff roles, and replaces the buttons with a disabled "claimed by" label and a close button. |
 
 The claim flow relies on Discord's precedence rules. The claimer's user-level overwrite
 (`SendMessages: true`) wins over the role overwrites that deny `SendMessages`.
@@ -153,6 +153,12 @@ roles keep `ViewChannel`, `ReadMessageHistory`, `AddReactions` and the other bit
 ticket creation: other staff can still read the ticket, but not write. Members with
 `Administrator`, and the ticket opener (own member overwrite), are unaffected. There is
 no unclaim.
+
+The opener is read from the channel topic, which must start with `ticket-owner:<userId>`
+(written by `selectMenuInteraction.js`). Anyone else gets the ephemeral "Solo el staff o
+quien abrió el ticket puede cerrarlo." Tickets created before the marker existed have no
+opener in the topic, so only staff can close them. Only members with Manage Channels can
+edit the topic; if the marker is removed, the ticket becomes staff-only to close.
 
 The handlers run inside one try/catch and await their Discord calls. On error the
 failure is logged and the user gets an ephemeral "Ocurrió un error al procesar este
@@ -171,7 +177,8 @@ deleting the confirmation message on cancel, has its own `.catch`.
    check: whether Discord's channel-name normalization alters `.` or legacy usernames,
    which would hide the user's own ticket and allow duplicates.
 3. Creates a text channel named `ticket-<type>-<username>` under
-   `config.TICKETS_CATEGORY_ID`. Permission overwrites:
+   `config.TICKETS_CATEGORY_ID`, with the topic `ticket-owner:<userId>` (the opener's
+   ID, read by `buttonInteraction.js` for the close check). Permission overwrites:
    - Each `config.MOD_ROLES` role that exists in the guild: view, send, attach, embed,
      history, reactions and similar.
    - The opener: the same permissions.
@@ -203,6 +210,8 @@ startup and keeps it in memory.
    - If the guild has its own prefix (stored in the `Prefix` collection and cached),
      that prefix is the only one that works there.
    - Otherwise (or in DMs), `config.PREFIX` is used. It can be a string or an array.
+     DMs do not reach the bot in practice: the `DirectMessages` intent is not requested
+     (`Partials.Channel` in `index.js` does not change that).
    - Prefixes are sorted longest first, and the first one the content starts with wins.
 2. The text after the prefix is trimmed and split on whitespace. The first token,
    lowercased, is the command name. The rest are the arguments.

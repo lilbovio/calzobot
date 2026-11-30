@@ -127,50 +127,62 @@ move into a category). Needs runtime check: how often that occurs on the live se
 
 `events/auditored/messageCreate.js` saves every non-bot guild message to the
 `Message` collection (`models/messageSchema.js`). Each document has the message ID,
-content, author ID, author tag, channel ID, channel name and guild ID.
+content, author ID, author tag, channel ID, channel name, guild ID and `createdAt`
+(the time the copy was stored).
 
-The stored copy was meant to let `messageDelete` and `messageUpdate` show the text
-and author for messages that are not in the Discord cache. **It cannot do that with
-the current client options.** `index.js` does not enable `Partials.Message` (the line
-is commented out), and in discord.js 14.27 the `MessageDelete`, `MessageUpdate` and
-`MessageDeleteBulk` actions emit their events only for messages found in the cache.
-Deletes and edits of uncached messages (anything from before the last restart, or
-evicted from the default 200-message-per-channel cache) produce no event, so the
-stored copy is never consulted for them. For cached messages the stored text equals
-the cached text. In practice the collection adds privacy cost without adding audit
-coverage, until `Partials.Message` is enabled.
+The stored copy lets `messageDelete` and `messageUpdate` show the text and author for
+messages that are not in the Discord cache (anything from before the last restart, or
+evicted from the default 200-message-per-channel cache). `index.js` enables
+`Partials.Message` and `Partials.Channel`, so discord.js 14.27 emits the delete, update
+and bulk-delete events for those messages too, with partial message objects (no
+content, no author). The listeners then take the text and author from the stored copy:
 
-- Size cap: `MAX_DOCS = 50000`. About 2% of messages trigger a count. If the count is
-  over the cap, the oldest documents (by `_id`) are deleted.
-- Duplicates: the schema has no unique index on `messageID`, and no other code
-  creates one. A repeated event can insert a second document. The code checks for
-  error 11000, but MongoDB will not raise it without the index, so that branch is dead.
-  Needs runtime check: whether an index was created by hand in the live database
-  (`db.messages.getIndexes()`).
+- `messageDelete`: a partial message with no stored copy is not logged. That case is a
+  bot message (never stored), a copy older than the retention period, or a message sent
+  while the bot was offline; there is nothing to show.
+- `messageUpdate`: the "before" text is the cached old message, or the stored copy when
+  the old message is partial. If neither exists, the edit is not logged, because an
+  embed-only update cannot be told apart from a text edit without the old text.
+- `messageBulkDelete`: every deleted ID is included (partial for uncached messages), so
+  the count is complete and all stored copies are removed.
+
+Storage details:
+
+- Retention: a TTL index on `createdAt` (`expireAfterSeconds` = 14 days) removes each
+  copy 14 days after it was stored. MongoDB's TTL monitor runs about once a minute.
+  Edits update the text but not `createdAt`.
+- Documents stored before `createdAt` existed: at startup, `backfillMessageCreatedAt()`
+  in `index.js` sets their `createdAt` from the `_id` timestamp (MongoDB 4.2 or newer),
+  so the TTL removes them on schedule. It is idempotent. If it fails, a warning with the
+  manual command (`db.messages.deleteMany({ createdAt: { $exists: false } })`) is logged.
+- Changing the retention later needs a manual index change, because mongoose does not
+  modify an existing index (see `models/messageSchema.js`).
+- Duplicates: `messageID` has a plain (non-unique) index for the lookups. A repeated
+  event can insert a second document. The code checks for error 11000, but MongoDB will
+  not raise it without a unique index, so that branch is dead.
 - Stored records are removed when the message is deleted (`messageDelete`) or bulk
-  deleted (cached messages only).
+  deleted, and by the TTL.
 
 ## Limitations
 
-- Uncached messages: deletes and edits of messages that are not in the discord.js
-  cache are not reported at all (no event is emitted without `Partials.Message`). The
-  "(contenido no disponible)" fallback in the code is effectively unreachable.
+- Messages with no stored copy: deletes and edits are not reported (see above). This
+  includes human messages older than 14 days.
+- Long texts: the embed description is not truncated. An edit of a long message can
+  exceed Discord's 4,096-character limit; the send then fails and is only logged (see
+  `docs/known-issues.md` N11).
 - Attachments and embeds are not stored. Only the text content is saved, so
   attachments in deleted messages are not shown.
 - Message deletes by moderators are shown with the message author as the executor.
   `messageDelete` does not query the audit log, so the person who deleted the message
   is not shown.
-- Bulk deletes: the count and the deletion of stored copies use only the messages
-  discord.js has cached. Verified in discord.js 14.27 (`MessageDeleteBulkAction`):
-  uncached IDs are absent from the collection, and when none of the deleted messages is
-  cached the event is not emitted at all. Stored copies of uncached messages stay in
-  the collection until the size cap removes them.
+- Bulk deletes: verified in discord.js 14.27 (`MessageDeleteBulkAction`): with
+  `Partials.Message` every deleted ID is in the collection. The event is not emitted
+  when the channel itself is not cached.
 - Audit log timing: an entry must be less than 10 seconds old. If Discord writes the
   entry late, it is not matched and nothing is posted. The event is then not logged.
 - Rate limits: each channel event can make one audit log request (see caching above).
-- Retention: stored message content has no expiry. Only the size cap removes it.
-  Plain text is stored in MongoDB. Review this against the community's privacy
-  expectations.
+- Retention: stored message content is kept for 14 days (TTL index). Plain text is
+  stored in MongoDB; a privacy note to members is an owner decision.
 - The audit channel ID is global, not per guild. For any other guild, the channel
   lookup fails and a logged error is written, so nothing is posted there.
 
@@ -182,14 +194,12 @@ coverage, until `Partials.Message` is enabled.
   `roleUpdate` / `roleDelete`.
 - Use the audit log `executor` for `messageDelete` (`AuditLogEvent.MessageDelete`),
   so moderator deletes show the moderator.
-- Add a unique index on `messageID` in `models/messageSchema.js`, so duplicates cannot
-  be stored.
-- Enable `Partials.Message` (and handle partial messages in the listeners), or drop the
-  message store; today it cannot serve its purpose.
+- Make the `messageID` index unique (after removing existing duplicates), so duplicates
+  cannot be stored.
+- Truncate long texts in the message embeds (`docs/known-issues.md` N11).
 - Key the `findExecutor` cache by guild and type.
 - Read the audit channel from the database per guild, or reload `config.json` after
   `/set_auditory_channel`, so a change takes effect without a restart.
-- Add a retention policy (TTL index or periodic cleanup) for stored messages.
 - Include permission overwrite and topic changes in `channelUpdate`.
 - Wrap the database and send calls in listeners with error handling that does not
   produce unhandled promise rejections.

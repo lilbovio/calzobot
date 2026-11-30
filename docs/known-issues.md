@@ -69,6 +69,8 @@ Severity:
 
 ### C7. Every guild message is stored in full, forever (Verified)
 
+**Status: fixed in `fix/privacy-tickets-say`** (14-day TTL index on `createdAt` in `models/messageSchema.js`; the 50,000-document cap is removed. Documents stored before the change get `createdAt` from their `_id` timestamp at startup (`backfillMessageCreatedAt()` in `index.js`), so the TTL removes them too. Partials are enabled (M10), so the copies are now used. A privacy note to members is still an owner task.)
+
 - **Where:** `events/auditored/messageCreate.js:37`, `models/messageSchema.js`.
 - **What goes wrong:** the text, author ID/tag and channel of every non-bot message are written to the `messages` collection. There is no TTL; only an approximate 50,000-document cap (checked on about 2% of messages). For a 10k-member community this is a large store of personal data. It also does not deliver its purpose: without `Partials.Message` the delete/edit listeners never fire for uncached messages, so the stored copies are never needed (see M10).
 - **Fix:** either enable partials and add a TTL index (for example 7-30 days) plus a privacy note to members, or stop storing message content.
@@ -197,7 +199,7 @@ Severity:
 
 ### M5. `/say` posts unfiltered mentions (Verified)
 
-**Status: fixed in `fix/permissions`** (mention filtering by caller permission. Logging to `LOG_CHANNEL_ID` is not done.)
+**Status: fixed in `fix/permissions`** (mention filtering by caller permission. Logging to `LOG_CHANNEL_ID` was added in `fix/privacy-tickets-say`, see P2.)
 
 - **Where:** `commands/utility/say.js:75`.
 - **What goes wrong:** the text is sent with default `allowedMentions`, so a staff member who lacks Mention Everyone can still ping `@everyone`/`@here` and any role through the bot (if the bot has the permission). Nothing records who used the command. Only `MOD_ROLES` members can run it, which limits the risk.
@@ -229,11 +231,15 @@ Severity:
 
 ### M10. Message audit store cannot do its job without partials (Verified)
 
+**Status: fixed in `fix/privacy-tickets-say`** (`Partials.Message` and `Partials.Channel` in `index.js`. Delete and edit of uncached messages are logged from the stored copy; bulk deletes now include every deleted ID. With no stored copy (bot messages, messages older than 14 days, messages sent while the bot was offline) nothing is logged, by design.)
+
 - **Where:** `index.js:52` (`partials` commented out), `events/auditored/messageDelete.js`, `messageUpdate.js`, `messageBulkDelete.js`.
 - **What goes wrong:** in discord.js 14.27 the delete, update and bulk-delete actions emit only for cached messages. Edits and deletes of messages from before the last restart are never reported, so the stored copies (C7) are never used for them.
 - **Fix:** enable `Partials.Message` (and `Partials.Channel` if needed) and handle partial messages in the listeners; or drop the store.
 
 ### M11. `/report` is hardcoded and unthrottled (Verified)
+
+**Status: partially fixed in `fix/privacy-tickets-say`** (channel from `REPORT_CHANNEL_ID`, pings the `MOD_ROLES` roles, the send is awaited; see P4. Still open: the confirmation is public and there is no cooldown.)
 
 - **Where:** `commands/utility/report.js:39,55-56`.
 - **What goes wrong:** the channel ID and the pinged staff user are hardcoded; `REPORT_CHANNEL_ID` in `config.json` holds a different channel and is read by nothing. Which channel is right is an owner decision. The confirmation is public, the send is not awaited (H1), and there is no cooldown, so one member can flood the staff channel with pings.
@@ -346,6 +352,21 @@ Found while reviewing `fix/mod-hierarchy-db-outage`.
 - **What goes wrong:** (a) in the 10 minutes after a jailed member joins, roles that staff add by hand are removed too (only `/free` is recognised as a release). (b) The "release in progress" marker lives in memory, so with two bot processes (N4) one process's guard can undo the other's `/free`. (c) A `/free` whose role restore and record delete both finish while the guard's record query is still running can be undone (very narrow window).
 - **Fix:** acceptable for now; (b) goes away with N4.
 
+### N11. Message audit embeds can exceed Discord's description limit
+
+Found while reviewing `fix/privacy-tickets-say`.
+
+- **Where:** `utils/auditHelper.js` `buildEmbed()`, `events/auditored/messageUpdate.js`, `messageDelete.js`.
+- **What goes wrong:** the stored text is put into the embed description without truncation. An edit of a long message (the before and after texts together, up to about 8,000 characters with Nitro) exceeds the 4,096-character limit, so the send fails and only a console error remains.
+- **Fix:** truncate each text (for example to 1,800 characters) in the message listeners, or truncate the description in `buildEmbed()`.
+
+### N12. Message audit details after the partials change
+
+Found while reviewing `fix/privacy-tickets-say`.
+
+- **What goes wrong:** (a) the author of a stored copy is looked up with `guild.members.fetch()`, so a message from someone who has left shows no author name (the footer still has the ID). (b) The TTL counts from when the copy was stored, not from the last edit. (c) `messageID` has a plain index, not a unique one, so a repeated `messageCreate` still inserts a duplicate (L16). (d) Deletes and edits of messages with no stored copy are not logged at all (bot messages, messages older than 14 days, messages sent while the bot was offline).
+- **Fix:** (a) fall back to `client.users.fetch()`. (b)/(d) acceptable by design. (c) remove duplicates, then make the index unique.
+
 ---
 
 ## Low / cleanup
@@ -354,7 +375,7 @@ Found while reviewing `fix/mod-hierarchy-db-outage`.
 - **L2. Unknown slash command gets no reply** (Verified) - `events/interactionCreate.js:53-56`. The user sees "application did not respond". Fix: reply ephemerally "comando no disponible". The slow-response warning (`> 1800 ms`, text "limite 3000ms") measures the whole `execute`, including work after the reply, so it can warn about commands that answered in time.
 - **L3. Slash registration replaces all guild commands on every start** (Verified) - `index.js:207`. Intended by design, but any command added by another tool or by hand is removed. Fix: document it, or register only on demand (a deploy script).
 - **L4. `'ready'` is the deprecated event name** (Verified) - `index.js:182`, `events/youtubeVideos.js:49`. Works on 14.27 with a one-time `DeprecationWarning`; stops firing on discord.js v15. Fix: use `Events.ClientReady`.
-- **L5. Unused `Partials` import** (Verified) - `index.js:40`. Remove it, or enable partials (M10).
+- **L5. Unused `Partials` import** (Verified) - `index.js:40`. Remove it, or enable partials (M10). **Status: fixed in `fix/privacy-tickets-say`** (partials enabled).
 - **L6. Undeclared dependencies** (Verified) - `ms` (`ban.js:20`) resolves to the hoisted `ms@2.1.3` required by `mongoose` and `debug`; `discord-api-types` (`index.js:23`, `events/buttonInteraction.js:10`, `events/selectMenuInteraction.js:11`) to the hoisted 0.38.55 required by discord.js and `@discordjs/builders`. A dependency upgrade can remove them. Fix: add both to `package.json`. **Status: `ms` declared in `fix/moderation-reliability`;** `discord-api-types` is still undeclared.
 - **L7. Mixed builder imports** (Verified) - `free.js`, `removewarn.js`, `setprefix.js`, `say.js`, `report.js`, `setAuditoryChannel.js`, `setTicketsConfig.js`, `buttonInteraction.js`, `selectMenuInteraction.js` import builders from `@discordjs/builders`, others from `discord.js`. Works; pick one.
 - **L8. Inconsistent permission models** (Verified) - `/ban` and `/kick` use Discord permissions only; most other moderation commands use `MOD_ROLES`; `/setprefix` and `/bet` use `isStaff()`, which also accepts `OWNER_ID` (by design). `requireStaff()` in `utils/permissions.js` and `getHistory()` in `services/economyService.js` are never called. Fix: use `isStaff()` (or one documented policy) everywhere.
@@ -388,16 +409,22 @@ Found during the final review of the `fix/permissions` change. Not fixed yet, un
 
 ### P2. `/say` does not check the caller's access to the target channel
 
+**Status: fixed in `fix/privacy-tickets-say`** (the caller needs View Channel and Send Messages, or Send Messages in Threads for a thread, in the target channel; `OWNER_ID` skips the check. Each use is posted to `LOG_CHANNEL_ID` with the caller, the channel and the first 200 characters, without pings. In prefix mode an argument that is not a cached channel is refused instead of throwing.)
+
 - **What goes wrong:** only the bot's permissions are checked, so staff can post into channels they cannot see or write in. Nothing records who used the command.
 - **Fix:** check `channel.permissionsFor(member).has([ViewChannel, SendMessages])` and log each use to the log channel.
 
 ### P3. Ticket buttons are not restricted
+
+**Status: fixed in `fix/privacy-tickets-say`** (Claim uses `isStaff()`, owner included. Close and Confirm are allowed for staff and for the opener, read from a `ticket-owner:<userId>` marker at the start of the channel topic, set when the ticket is created. Tickets created before the deploy have no marker and only staff can close them. Members with Manage Channels can edit the topic; removing or moving the marker only makes the ticket staff-only to close.)
 
 - **Where:** `events/buttonInteraction.js`.
 - **What goes wrong:** Claim checks `MOD_ROLES` directly instead of `isStaff()` (the owner cannot claim without a staff role). Close and Confirm can be pressed by anyone in the ticket channel. The ticket opener can delete their own ticket channel (owner to confirm whether intended).
 - **Fix:** use `isStaff()` for Claim; restrict Close/Confirm to staff and the opener as decided.
 
 ### P4. `/report` pings a hardcoded user
+
+**Status: fixed in `fix/privacy-tickets-say`** (owner decision: it pings the `MOD_ROLES` roles, with `allowedMentions` limited to them, and posts to `REPORT_CHANNEL_ID`. If that key is missing or the channel cannot be fetched, the reporter gets an ephemeral error and nothing is sent.)
 
 - **Where:** `commands/utility/report.js`.
 - **Fix:** read the user to ping from `config.json` (for example `OWNER_ID`).

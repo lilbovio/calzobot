@@ -80,11 +80,11 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **Options:** `razon` (string, required).
 - **Permission:** none. Any member can file a report.
 - **Behavior:**
-  1. Looks up a hardcoded channel ID in the guild's channel cache. If it is missing, it replies "Canal de reportes no encontrado."
-  2. Sends an embed titled "Nuevo Reporte" with the reporter's tag, the reporter's user ID and the reason. The message also mentions a hardcoded staff user.
+  1. Fetches the channel `REPORT_CHANNEL_ID` from `config.json` (it does not need to be cached). If the key is missing or the fetch fails, it replies ephemerally "Canal de reportes no configurado o no encontrado. Avisa a un administrador." and sends nothing.
+  2. Sends an embed titled "Nuevo Reporte" with the reporter's tag, the reporter's user ID and the reason (truncated to 1,024 characters). The message content mentions every role in `MOD_ROLES`; `allowedMentions` allows only those roles, so nothing in the reason can ping. With an empty `MOD_ROLES` the embed is sent without a ping.
   3. Replies "✅ Reporte enviado correctamente." publicly, only after the report was sent. If the send fails, the error reaches the command error handler and the member gets a generic error instead.
 - **DB effects:** none.
-- **Configuration note:** the channel ID and the mentioned user ID are hardcoded (`<REPORT_CHANNEL_ID>` and `<STAFF_USER_ID>` in the code). `REPORT_CHANNEL_ID` in `config.json` is not read. The two channel IDs are different. See ISSUES.
+- **Configuration note:** needs `REPORT_CHANNEL_ID` (`<REPORT_CHANNEL_ID>`) in `config.json`, and `MOD_ROLES` for the ping.
 - **Example:** `/report razon:Usuario spameando en #general`.
 
 ### `/say`
@@ -95,12 +95,14 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **Permission:** staff: the owner (`OWNER_ID`) or a role from `MOD_ROLES` in `config.json`, checked with `isStaff` in `execute()`. `/say` has no default member permission, so every member can see it.
 - **Behavior:**
   1. Rejects non-staff callers (ephemeral message).
-  2. Rejects channels where the bot cannot send (`isSendable()` is false).
-  3. Sends `mensaje` to the channel, with `allowedMentions` set by the caller's permissions, and waits for the send.
-  4. Replies ephemerally: "Mensaje enviado en #channel", only if the send succeeded. A failed send gets the generic error reply.
-- **DB effects:** none. No audit record is written.
+  2. Rejects channels where the bot cannot send (`isSendable()` is false). In prefix mode an argument that is not a cached channel (a role, or an uncached ID placeholder) is rejected the same way.
+  3. Unless the caller is `OWNER_ID`, rejects channels where the caller lacks View Channel or Send Messages (Send Messages in Threads for a thread): "No tienes permisos para ver o escribir en ese canal." (ephemeral). Works in prefix mode too, since cached channels are real discord.js objects.
+  4. Sends `mensaje` to the channel, with `allowedMentions` set by the caller's permissions, and waits for the send.
+  5. Posts an audit line to `LOG_CHANNEL_ID`: "/say usado por @caller en #channel" and the first 200 characters of the text in a code block, with no pings. A missing log channel or a failed post is only logged to the console.
+  6. Replies ephemerally: "Mensaje enviado en #channel", only if the send succeeded. A failed send gets the generic error reply.
+- **DB effects:** none.
 - **Related events:** none. The message posted by the bot is seen by `events/auditored/messageCreate.js` like any other bot message, but bot messages are skipped there.
-- **Mentions:** only a caller with Mention Everyone gets `everyone`, `roles` and `users` parsed. Other staff get `users` only, so `@everyone` and `@here` do not ping. The bot still posts in any channel it can reach, and nothing is logged.
+- **Mentions:** only a caller with Mention Everyone (server-wide permission) gets `everyone`, `roles` and `users` parsed. Other staff get `users` only, so `@everyone` and `@here` do not ping.
 
 ### `/set_auditory_channel`
 
@@ -201,12 +203,12 @@ The ticket system is split across four files:
 2. A member picks a type in the panel. `selectMenuInteraction.js`:
    - splits the value on `_` and takes the type (`doubt`, `report`, `bug` or `appeal`);
    - searches the guild channels for an existing channel whose name contains `<type>-<username>`. If one is found, it replies with a link to that channel and creates nothing;
-   - creates the text channel `ticket-<type>-<username>` in `TICKETS_CATEGORY_ID`. Staff roles and the member get view, send and history permissions. `@everyone` is denied `ViewChannel`;
+   - creates the text channel `ticket-<type>-<username>` in `TICKETS_CATEGORY_ID`, with the topic `ticket-owner:<userId>` (the opener, used by the close check). Staff roles and the member get view, send and history permissions. `@everyone` is denied `ViewChannel`;
    - replies ephemerally with a link to the channel, then posts an embed with two buttons: "Reclamar ticket" (`ticket_claim`) and "Cerrar" (`ticket_close`).
    The interaction is deferred (ephemeral) first, so a slow channel creation does not hit Discord's 3-second limit; all answers are edits of that deferred reply. If creation fails, the member gets "Ocurrió un error al crear tu ticket, alerta a un administrador."
 3. Buttons in the ticket:
-   - **Cerrar** (`ticket_close`) asks for confirmation (`ticket_closeConfirm` deletes the channel; `ticket_closeCancel` deletes the confirmation message).
-   - **Reclamar ticket** (`ticket_claim`) is staff only (a `MOD_ROLES` role). Precisely (verified against discord.js `PermissionOverwriteManager.edit`, which merges into the existing overwrite):
+   - **Cerrar** (`ticket_close`) asks for confirmation (`ticket_closeConfirm` deletes the channel; `ticket_closeCancel` deletes the confirmation message). Close and Confirm are allowed for staff (`isStaff`) and for the opener named in the topic marker; anyone else gets "Solo el staff o quien abrió el ticket puede cerrarlo." Tickets created before the marker existed can only be closed by staff.
+   - **Reclamar ticket** (`ticket_claim`) is staff only (`isStaff`: `OWNER_ID` or a `MOD_ROLES` role). Precisely (verified against discord.js `PermissionOverwriteManager.edit`, which merges into the existing overwrite):
      1. It upserts a member overwrite for the claimer with `SendMessages` allowed.
      2. For each ID in `MOD_ROLES` it edits that role's overwrite so `SendMessages` moves to deny. The other bits from ticket creation (`ViewChannel`, `ReadMessageHistory`, `AddReactions`, ...) stay allowed, so other staff can still see, read and react, but not write. IDs that discord.js cannot resolve to a cached role throw "not a User nor a Role" and are collected and logged.
      3. It replaces the buttons with a disabled "Reclamado por <name>!" label plus the close button.
@@ -220,7 +222,7 @@ The ticket system is split across four files:
 
 ## Reports
 
-`/report` posts to one hardcoded channel, not to the report channel configured in `config.json`. Anyone can use it, the confirmation is public, and there is no cooldown. See the `/report` section for details.
+`/report` posts to `REPORT_CHANNEL_ID` from `config.json` and pings the `MOD_ROLES` roles. Anyone can use it, the confirmation is public, and there is no cooldown. See the `/report` section for details.
 
 ## Audit channel config
 
@@ -269,7 +271,7 @@ Commands that define only `execute` get an automatic prefix handler.
 - A positional token fills the first unused option.
 - A free-text last string option absorbs the leftover words. `<prefix>afk estoy comiendo` works without quotes.
 - Values of type boolean accept `true/false`, `si/no`, `1/0` and similar words.
-- Channel and user options are resolved from the cache. An uncached channel becomes a placeholder object, which can break commands that call methods on it (see `/say` and `/set_auditory_channel`).
+- Channel and user options are resolved from the cache. An uncached channel becomes a placeholder object, which can break commands that call methods on it (see `/set_auditory_channel`; `/say` rejects it).
 - Ephemeral flags are dropped, so every reply is public in prefix mode.
 - Errors show the usage line.
 
@@ -279,11 +281,9 @@ Commands that define only `execute` get an automatic prefix handler.
 
 - **Permissions:** done in `fix/permissions` for `/set_auditory_channel`, `/set_tickets_config` and `/setwelcome` (Manage Server), and for `/say` (staff check and mention limits).
 - **Help list:** `/help` is hardcoded and omits `/help`, `/say`, `/setwelcome`, `/set_tickets_config`, `/set_auditory_channel`, and several moderation commands (`/ban`, `/kick`, `/unlock`, `/removewarn`, `/seejail`, `/jailhistory`). Generating it from `client.commands` would keep it current.
-- **Report channel:** use `REPORT_CHANNEL_ID` from `config.json` instead of the hardcoded ID, and remove the hardcoded user mention.
 - **Welcome:** add a way to disable or delete the welcome config. Validate the channel ID. Use `replaceAll` for `{usuario}`, or a regex with the `g` flag.
 - **Ticket config persistence:** fix the write path in `setTicketsConfig.js` (use `path.join(__dirname, '..', '..', 'config.json')`, as `setAuditoryChannel.js` does).
-- **Audit message store:** add a unique index on `messageID` (or drop the duplicate-code handling), and add a retention policy or TTL index. Storing full content of every message is also a privacy question.
-- **Say:** log who used it (mention filtering is done in `fix/permissions`).
+- **Audit message store:** make the `messageID` index unique (or drop the duplicate-code handling). Retention is 14 days (TTL, done in `fix/privacy-tickets-say`); a privacy note to members is an owner decision.
 - **Reports:** add a cooldown and an ephemeral confirmation.
 
 ## ISSUES
@@ -297,13 +297,13 @@ Found while reading. Nothing was changed.
 5. `commands/utility/setTicketsConfig.js:10`: the description says "Estable" (should be "Establece").
 6. `commands/utility/setAuditoryChannel.js:20-41` and `setTicketsConfig.js:20`, `setwelcome.js:20`: no check on the caller. Any member can change the audit channel, the ticket category (and post the panel) and the welcome config. **Fixed in `fix/permissions`** (Manage Server check).
 7. `commands/utility/setAuditoryChannel.js:33-35` writes `config.json`, but the running process keeps its cached copy (used by `utils/auditHelper.js:12` and `events/auditored/*`), so the change is not seen until restart (verified: the command edits a separate `JSON.parse` copy, not the cached `require` object).
-8. `commands/utility/report.js:14` uses a hardcoded channel ID that differs from `REPORT_CHANNEL_ID` in `config.json`, which is never read. The mentioned user ID at line 28 is also hardcoded (it matches `OWNER_ID` today).
-9. `commands/utility/report.js:14` reads `interaction.guild` with no guard. Not reachable today: slash commands are registered per guild only, and the client has no `DirectMessages` intent, so prefix messages from DMs never arrive. It would throw if either of those changed.
+8. `commands/utility/report.js:14` uses a hardcoded channel ID that differs from `REPORT_CHANNEL_ID` in `config.json`, which is never read. The mentioned user ID at line 28 is also hardcoded (it matches `OWNER_ID` today). **Fixed in `fix/privacy-tickets-say`** (reads `REPORT_CHANNEL_ID`, pings the `MOD_ROLES` roles).
+9. `commands/utility/report.js:14` reads `interaction.guild` with no guard. Not reachable today: slash commands are registered per guild only, and the client has no `DirectMessages` intent, so prefix messages from DMs never arrive. It would throw if either of those changed. **No longer applies since `fix/privacy-tickets-say`:** the channel is fetched through `interaction.client`, not `interaction.guild`.
 10. `commands/utility/report.js:28-29` does not await or catch the send, and the public confirmation is sent even if the send fails. **Fixed in `fix/moderation-reliability`.**
 11. `commands/utility/say.js:29-36`: staff check uses `MOD_ROLES` only. Owner status is not checked, and `utils/permissions.js` is not used. The command is visible to all members.
 12. `commands/utility/say.js:45` sends the text with no mention filtering, so staff can ping `@everyone` from the bot. It also does not await or catch the send. **Mentions fixed in `fix/permissions`; the send is awaited since `fix/moderation-reliability`.**
 13. `commands/utility/say.js:25`: `interaction.member` is null in DMs, so `member.roles` would throw. Not reachable today, for the same reason as item 9.
-14. `commands/utility/say.js:38`: in prefix mode an uncached channel is a plain object without `isSendable`, which throws. The user gets a generic error.
+14. `commands/utility/say.js:38`: in prefix mode an uncached channel is a plain object without `isSendable`, which throws. The user gets a generic error. **Fixed in `fix/privacy-tickets-say`** (rejected with "No puedo enviar mensajes en ese canal").
 15. `commands/utility/botinfo.js:20`: the fallback `'Desconocido'` is wrapped in `<@...>`, which renders as an invalid mention.
 16. `commands/utility/botinfo.js:11`: shows the global prefix only, not the guild's prefix from `/setprefix`.
 17. `commands/utility/botinfo.js:27`: `setStyle(5)` uses a magic number instead of `ButtonStyle.Link`.

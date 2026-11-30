@@ -21,31 +21,29 @@ module.exports = {
     /**
      * Deletes the stored copies of the messages and posts a summary embed.
      *
-     * @param {import('discord.js').Collection<string, import('discord.js').Message>} messages - Deleted messages keyed by ID. Verified in discord.js 14.27 (MessageDeleteBulkAction): without Partials.Message only cached messages are included, and the event is not emitted at all when none of the deleted messages is cached.
+     * @param {import('discord.js').Collection<string, import('discord.js').Message>} messages - Deleted messages keyed by ID. Only the keys and the size are used, so partial messages are safe here. Verified in discord.js 14.27 (MessageDeleteBulkAction): with Partials.Message enabled (index.js), uncached messages are included as partial messages, so the collection holds every deleted ID. The event is not emitted when the channel itself is not cached.
      * @param {import('discord.js').TextChannel} channel - The channel where the bulk delete happened.
      * @returns {Promise<void>} Resolves after the summary is sent. Not called for non-guild channels.
      */
     async execute(messages, channel) {
-        // Antes referenciaba oldMessage, que no existe en este ambito: eso era
-        // un ReferenceError que rompia el handler entero.
+        /* Antes referenciaba oldMessage, que no existe en este ambito: eso era
+           un ReferenceError que rompia el handler entero. */
         if (!channel || !channel.guild) return;
         /* Bulk deletes in the audit channel are not reported. */
         if (channel.id === config.AUDITORY_CHANNEL_ID) return;
 
-        /* IDs and count come from the event collection, which holds only cached messages. */
+        /* IDs and count come from the event collection, which holds cached and partial (uncached) messages. */
         const messageIDs = [...messages.keys()];
         const count = messages.size;
 
-        /* Removes the stored copies of the cached messages. Uncached IDs are not in
-           the collection, so their stored copies remain (only the size cap removes them later). */
+        /* Removes the stored copies of all deleted messages. */
         try {
             await Message.deleteMany({ messageID: { $in: messageIDs } });
         } catch (err) {
             console.error(`[auditoria] error limpiando mensajes borrados:`, err.message);
         }
 
-        /* Defensive only: discord.js does not emit this event when none of the deleted
-           messages is cached, so count is never 0 here. */
+        /* Defensive only: discord.js does not emit this event with an empty collection, so count is never 0 here. */
         if (!count) return;
 
         await sendAudit(channel.guild, buildEmbed({

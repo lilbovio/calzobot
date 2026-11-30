@@ -77,7 +77,7 @@ const loadEvents = require('./handlers/eventHandler.js');
 const prefixService = require('./services/prefixService.js');
 const afkService = require('./services/afkService.js');
 const { createMessageHandler } = require('./utils/interactionCompat.js');
-/* Imported for the commented-out partials option below. Not used at the moment. */
+/* Partials lets the message events fire for messages that are not in the cache (see partials below). */
 const { Partials } = require('discord.js');
 
 /* Discord gateway client. Only the intents listed are requested. See the comment inside about the privileged MessageContent intent. */
@@ -89,8 +89,12 @@ const client = new Client({
         GatewayIntentBits.GuildMembers,
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent
-    ]
-    //partials: [Partials.Message]
+    ],
+    /* Partials.Message: messageUpdate and messageDelete also fire for messages not in the cache (after a restart,
+       or evicted), with partial objects; the audit listeners handle that. Partials.Channel: those events also fire
+       when the channel itself is not cached (for example an archived thread). The DirectMessages intent is not
+       requested, so DMs are still not delivered and events/messageCreate.js only sees guild messages. Intents are unchanged. */
+    partials: [Partials.Message, Partials.Channel]
 });
 
 /* Command registry keyed by command name (data.name). It is filled by the loop below. "commands" collects the JSON payloads that are sent to Discord for slash command registration. */
@@ -297,6 +301,31 @@ async function connectMongoWithRetry(uri) {
 }
 
 /**
+ * One-off, idempotent migration for the 14-day TTL on stored message copies (models/messageSchema.js).
+ * Documents stored before createdAt existed have no Date in that field, so the TTL index never removes them.
+ * This sets createdAt to the creation time encoded in each document's _id (an ObjectId holds its insertion time),
+ * so the TTL monitor then removes the ones older than 14 days within about a minute and the rest expire on schedule.
+ * Once every document has createdAt the filter matches nothing, so later startups do no work.
+ * Uses an update pipeline ($toDate on _id), which needs MongoDB 4.2 or newer. Never throws: a failure is only logged,
+ * with the manual alternative.
+ * @returns {Promise<void>} Resolves when the update has finished or failed.
+ */
+async function backfillMessageCreatedAt() {
+    try {
+        const Message = require('./models/messageSchema.js');
+        const result = await Message.updateMany(
+            { createdAt: { $exists: false } },
+            [{ $set: { createdAt: { $toDate: '$_id' } } }]
+        );
+        if (result.modifiedCount > 0) {
+            console.log(`[auditoria] createdAt asignado a ${result.modifiedCount} mensajes guardados antiguos; el TTL de 14 días los limpiará.`);
+        }
+    } catch (err) {
+        console.warn('⚠️ No se pudo asignar createdAt a los mensajes guardados antiguos. Borralos a mano con db.messages.deleteMany({ createdAt: { $exists: false } }):', err.message);
+    }
+}
+
+/**
  * Connects to MongoDB (with retries, see connectMongoWithRetry), checks whether the deployment supports
  * transactions, loads the prefix and AFK caches, and then logs the Discord client in.
  * If the initial connection fails after all retries, the function rejects and the bot does not log in.
@@ -327,6 +356,9 @@ async function connectMongo() {
     } catch (err) {
         console.warn('⚠️ No se pudo consultar el tipo de deployment de MongoDB:', err.message);
     }
+
+    /* Not awaited, so a large collection does not delay the login. It never throws (see backfillMessageCreatedAt). */
+    backfillMessageCreatedAt();
 
     /* Load the per-guild prefixes stored in MongoDB. If the database is down the defaults from config.json are used. */
     await prefixService.load();
