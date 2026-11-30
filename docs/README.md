@@ -10,6 +10,7 @@ Calzbot is a private Discord bot (discord.js v14 + MongoDB/mongoose) for a 10k+ 
 |---|---|
 | [architecture.md](architecture.md) | Folder layout, startup sequence, how commands and events are loaded, interaction routing, database connection, how to add a command or event |
 | [configuration.md](configuration.md) | `.env` variables, every `config.json` key and where it is used, running the bot locally |
+| [settings-service.md](settings-service.md) | Editable settings in MongoDB (`services/settingsService.js`): keys, fallback rule, live reload, activity log, bot heartbeat |
 | [utils.md](utils.md) | Shared helpers: `format`, `permissions`, `auditHelper`, `interactionCompat` (slash ↔ prefix adapter) |
 | [known-issues.md](known-issues.md) | Prioritized list of bugs, security holes and missing features found during the documentation pass |
 
@@ -28,7 +29,7 @@ Calzbot is a private Discord bot (discord.js v14 + MongoDB/mongoose) for a 10k+ 
 
 - **Entry point:** `index.js` validates env vars, loads `commands/<category>/*.js` into `client.commands`, attaches every file in `events/` and `events/auditored/` through `handlers/eventHandler.js`, connects MongoDB and logs in. On ready it registers the slash commands for `GUILD_ID`.
 - **Two ways to run a command:** slash commands go through `events/interactionCreate.js`; text commands (default prefix `c!`, overridable per guild) go through `events/messageCreate.js`. `utils/interactionCompat.js` lets the same command file serve both.
-- **Data:** MongoDB collections for wallets, ledger, bet markets and wagers, jails, warns, prefixes, AFK, welcome config, and stored messages (used by the audit log). Static IDs and settings live in `config.json`; secrets (`DISCORD_TOKEN`, `MONGO_URI`, `YOUTUBE_API_KEY`) live in `.env`.
+- **Data:** MongoDB collections for wallets, ledger, bet markets and wagers, jails, warns, prefixes, AFK, welcome config, and stored messages (used by the audit log). Static IDs live in `config.json`; the editable channel/role settings live in MongoDB (`guildsettings`, imported from `config.json` on the first start, see [settings-service.md](settings-service.md)); secrets (`DISCORD_TOKEN`, `MONGO_URI`, `YOUTUBE_API_KEY`) live in `.env`.
 - **Economy:** every balance change is an atomic MongoDB transaction with a ledger row, so MongoDB must run as a replica set.
 - **In-code docs:** every `.js` file has a `/** @file */` header and JSDoc on its functions; mongoose models document their fields in the header.
 

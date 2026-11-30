@@ -21,7 +21,7 @@ commands/
 events/                  Top-level listeners (loaded automatically)
   auditored/             Audit-log listeners (loaded automatically)
 handlers/eventHandler.js Loads every module in events/ and events/auditored/
-services/                Business logic and in-memory caches (prefix, AFK, economy, bets), moderation scheduler
+services/                Business logic and in-memory caches (prefix, AFK, economy, bets), moderation scheduler, settings (settingsService)
 models/                  Mongoose schemas
 utils/                   Shared helpers (formatting, permissions, audit log, prefix-command adapter)
 assets/                  Images (coin.png, coin.jpg)
@@ -43,12 +43,14 @@ flowchart TD
     H -- all attempts failed --> Y["throw → exit(1)<br/>no Discord login"]
     H --> I["hello: check replica set / mongos"]
     I --> J["prefixService.load()<br/>afkService.load()"]
-    J --> K["client.login(DISCORD_TOKEN)"]
+    J --> S["settingsService.load(GUILD_ID)<br/>(import from config.json on first start)<br/>settingsService.watch(GUILD_ID)"]
+    S --> K["client.login(DISCORD_TOKEN)"]
     K --> L(["ready event"])
     L --> M["Post 'online' embed to LOG_CHANNEL_ID<br/>set presence"]
     L --> N["REST PUT guild commands<br/>(GUILD_ID)"]
     L --> O["youtubeVideos.js: poll latest video"]
     L --> P["moderationScheduler.js: release jails,<br/>lift temp bans (every 60 s)"]
+    L --> Q["settingsHeartbeat.js: BotStatus<br/>heartbeat (every 30 s)"]
 ```
 
 What happens, step by step:
@@ -57,9 +59,9 @@ What happens, step by step:
 2. It creates the discord.js `Client` with the intents `Guilds`, `GuildMembers`, `GuildMessages` and `MessageContent`, and the partials `Message` and `Channel`.
 3. It loads commands (see below) and stores them in `client.commands`.
 4. It calls `loadEvents(client)`, which attaches every event listener. This happens before login, so no early event is missed.
-5. `connectMongo()` connects to MongoDB (with retries, see [Database connection](#database-connection)), checks for transaction support, starts `backfillMessageCreatedAt()` in the background (gives old stored messages a `createdAt` so the 14-day TTL removes them; see [audit-logs.md](./audit-logs.md)), loads the prefix and AFK caches, and then calls `client.login()`. If MongoDB is still unreachable after all retries, `connectMongo()` rejects before `client.login()`, so the bot never comes online without a database. That rejection, like a failed `client.login()` (for example an invalid token), the `.catch` at the end of `index.js` logs it and exits with code 1, so a process manager can restart the bot.
+5. `connectMongo()` connects to MongoDB (with retries, see [Database connection](#database-connection)), checks for transaction support, starts `backfillMessageCreatedAt()` in the background (gives old stored messages a `createdAt` so the 14-day TTL removes them; see [audit-logs.md](./audit-logs.md)), loads the prefix and AFK caches, loads the editable settings from MongoDB with `settingsService.load(GUILD_ID)` (importing them from `config.json` on the first start) and starts their live reload with `settingsService.watch(GUILD_ID)`, and then calls `client.login()`. The settings are applied to the cached `config.json` object before login, so every `ready` handler (online embed, YouTube notifier, moderation scheduler) and every command already sees the MongoDB values; a failed settings load is logged and the `config.json` values stay in use until the database answers. See [settings-service.md](./settings-service.md). If MongoDB is still unreachable after all retries, `connectMongo()` rejects before `client.login()`, so the bot never comes online without a database. That rejection, like a failed `client.login()` (for example an invalid token), the `.catch` at the end of `index.js` logs it and exits with code 1, so a process manager can restart the bot.
    Before any of this, `index.js` registers a `process.on('unhandledRejection')` logger. A rejected promise that nobody awaited or caught (a failed DM, a deleted channel) is printed with the `[unhandledRejection]` prefix instead of stopping the process. There is no `uncaughtException` handler.
-6. When the gateway is ready, `client.once('ready')` in `index.js` posts a status embed to `LOG_CHANNEL_ID`, sets the presence, and registers the slash commands in the guild `GUILD_ID`. Other `ready` listeners (for example `events/youtubeVideos.js`) also run, and `events/moderationScheduler.js` (on `clientReady`) starts `services/moderationScheduler.js`, which releases expired jails and lifts expired temporary bans once a minute (see [moderation.md](./moderation.md)). `'ready'` is the deprecated name of `clientReady` in discord.js 14.27: it still fires (with a one-time `DeprecationWarning`) but will not in v15. The client enables `Partials.Message` and `Partials.Channel`, so message delete and edit events also fire for uncached messages (the audit listeners fill them from the stored copy; see [audit-logs.md](./audit-logs.md)). The `DirectMessages` intent is not requested, so DMs are still not received.
+6. When the gateway is ready, `client.once('ready')` in `index.js` posts a status embed to `LOG_CHANNEL_ID`, sets the presence, and registers the slash commands in the guild `GUILD_ID`. Other `ready` listeners (for example `events/youtubeVideos.js`) also run, and `events/moderationScheduler.js` (on `clientReady`) starts `services/moderationScheduler.js`, which releases expired jails and lifts expired temporary bans once a minute (see [moderation.md](./moderation.md)), and `events/settingsHeartbeat.js` (on `clientReady`) starts the `BotStatus` heartbeat for the web dashboard. `'ready'` is the deprecated name of `clientReady` in discord.js 14.27: it still fires (with a one-time `DeprecationWarning`) but will not in v15. The client enables `Partials.Message` and `Partials.Channel`, so message delete and edit events also fire for uncached messages (the audit listeners fill them from the stored copy; see [audit-logs.md](./audit-logs.md)). The `DirectMessages` intent is not requested, so DMs are still not received.
 
 Run the bot with `npm start` (which runs `node index.js`) from the repository root. `npm run ci` runs the syntax, forbidden-file and smoke checks.
 

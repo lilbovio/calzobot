@@ -10,8 +10,8 @@
  *
  * Behavior:
  *   1. Rejects anything that is not a category channel.
- *   2. Saves TICKETS_CATEGORY_ID with updateConfig() (utils/configStore.js): written to config.json and
- *      applied to the cached config object at once. If the save fails, the panel is not posted.
+ *   2. Saves TICKETS_CATEGORY_ID with updateConfig() (utils/configStore.js): written to MongoDB
+ *      (GuildSettings) and applied to the cached config object at once. If the save fails, the panel is not posted.
  *   3. Posts the panel embed with a select menu (customId "ticket_types") in the current channel.
  *   4. Replies with a confirmation. Failures are answered with an ephemeral message.
  *
@@ -69,12 +69,12 @@ module.exports = {
             });
         }
 
-        /* Saves the category to config.json and to the cached object (used by events/selectMenuInteraction.js). If the save fails, nothing is posted. */
+        /* Saves the category to MongoDB and to the cached config object (used by events/selectMenuInteraction.js). If the save fails, nothing is posted. */
         try {
-            await updateConfig({ TICKETS_CATEGORY_ID: category.id });
+            await updateConfig({ TICKETS_CATEGORY_ID: category.id }, { actorId: interaction.user.id, actorTag: interaction.user.tag, source: 'command' });
         } catch (err) {
-            console.error("/set_tickets_config: No se pudo guardar config.json:", err);
-            return interaction.reply({ content: '❌ No se pudo guardar la categoría de tickets. Revisá permisos de escritura en el archivo config.json.', flags: [64] });
+            console.error("/set_tickets_config: No se pudo guardar TICKETS_CATEGORY_ID en MongoDB:", err);
+            return interaction.reply({ content: '❌ No se pudo guardar la categoría de tickets. Revisá la conexión con la base de datos e intentá de nuevo.', flags: [64] });
         }
 
         /* Panel text shown to members, in Spanish. It explains the four ticket types and asks members not to ping staff. */
