@@ -6,9 +6,6 @@
  */
 require('dotenv').config();
 
-/* Safety net: on Node 15+ an unhandled promise rejection terminates the process. This handler logs it instead, so one failed Discord call (a closed DM, a deleted channel, a missing permission) does not stop the bot. There is deliberately no uncaughtException handler: continuing after a synchronous crash is unsafe. */
-process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason));
-
 /* Environment variables that must be set (see docs/configuration.md). A value that starts with "replace_with_" counts as missing (placeholder still in .env). Missing values throw synchronously before anything connects. */
 const requiredEnvVars = ['DISCORD_TOKEN', 'MONGO_URI', 'YOUTUBE_API_KEY'];
 const missingEnvVars = requiredEnvVars.filter(name =>
@@ -100,6 +97,10 @@ const client = new Client({
        requested, so DMs are still not delivered and events/messageCreate.js only sees guild messages. Intents are unchanged. */
     partials: [Partials.Message, Partials.Channel]
 });
+
+/* Error reporter: wraps console.error, reports unhandled rejections, uncaught exceptions and client errors to the owner by DM.
+   Installed right after the client exists, before any command or event can fail. See services/errorReporter.js. */
+require('./services/errorReporter.js').install(client);
 
 /* Command registry keyed by command name (data.name). It is filled by the loop below. "commands" collects the JSON payloads that are sent to Discord for slash command registration. */
 client.commands = new Collection();

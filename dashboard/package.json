@@ -12,7 +12,7 @@
     "dev:server": "node --watch server/index.js",
     "dev:web": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
-    "test": "node test/security.test.mjs"
+    "test": "node test/security.test.mjs && node test/errorReporter.test.mjs"
   },
   "dependencies": {
     "connect-mongo": "^5.1.0",

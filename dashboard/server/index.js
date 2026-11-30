@@ -10,7 +10,8 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { config } from './env.js';
 import { applyMongoDnsServers, connectWithRetry } from './db.js';
-import { HttpError, logServerError, newRequestId } from './errors.js';
+import { HttpError, logServerError, newRequestId, runInRequest } from './errors.js';
+import { install as installErrorReporter } from './errorReporter.js';
 import {
     securityHeaders, sessionMiddleware, apiRateLimit, JSON_BODY_LIMIT, closeSessionStore, ensureSessionIndex
 } from './security.js';
@@ -71,7 +72,7 @@ export function createApp({ sessionStore } = {}) {
     app.use((req, res, next) => {
         req.requestId = newRequestId();
         res.setHeader('X-Request-Id', req.requestId);
-        next();
+        runInRequest(req, next);
     });
     app.use(securityHeaders());
     app.use('/api', (req, res, next) => {
@@ -117,7 +118,7 @@ export function createApp({ sessionStore } = {}) {
             return;
         }
         const client = toClientError(err);
-        if (client.status >= 500) logServerError(req.requestId, err);
+        if (client.status >= 500) logServerError(req.requestId, err, { status: client.status, req });
         res.status(client.status).json({ error: { code: client.code, message: client.message } });
     });
 
@@ -129,6 +130,7 @@ export function createApp({ sessionStore } = {}) {
  * @returns {import('node:http').Server} The listening server.
  */
 export function start() {
+    installErrorReporter();
     applyMongoDnsServers();
     const app = createApp();
     const server = app.listen(config.SERVER_PORT, '0.0.0.0', () => {
@@ -153,7 +155,6 @@ export function start() {
     };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
-    process.on('unhandledRejection', (reason) => logServerError('unhandled', reason));
     return server;
 }
 

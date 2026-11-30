@@ -5,6 +5,8 @@
  */
 
 const { Events, EmbedBuilder } = require("discord.js");
+/* The client error is reported to the owner by services/errorReporter.js (client 'error' listener), so this file only logs it. */
+const { originalError } = require("../services/errorReporter.js");
 
 /**
  * Event module for the client `error` event. The loader calls `execute(error, client)`.
@@ -19,7 +21,7 @@ module.exports = {
      * @returns {Promise<void>} Resolves after the embed send is started. Nothing is posted if the channel is not cached.
      */
     async execute(error, client) {
-        console.error(error);
+        originalError(error);
 
         /* The channel ID is hardcoded in this file. It is not read from config.json and differs from
            LOG_CHANNEL_ID. It should be a config key (LOG_CHANNEL_ID or a new ERROR_CHANNEL_ID); which one is an owner decision. */

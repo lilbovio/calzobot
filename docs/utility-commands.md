@@ -4,7 +4,7 @@ Documentation for the utility commands and the subsystems they configure: AFK, w
 
 ## Overview
 
-The utility folder is `commands/utility/`. It contains nine command modules. Four supporting modules back them: `services/afkService.js`, `models/afkSchema.js`, `models/welcomeSchema.js` and `models/messageSchema.js`.
+The utility folder is `commands/utility/`. It contains ten command modules. Four supporting modules back them: `services/afkService.js`, `models/afkSchema.js`, `models/welcomeSchema.js` and `models/messageSchema.js`.
 
 Every command works in two ways:
 
@@ -19,6 +19,7 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 | --- | --- | --- | --- |
 | `/afk` | `/afk [razon]` | Anyone | Marks you as AFK with an optional reason. The state clears when you next write a message. |
 | `/botinfo` | `/botinfo` | Anyone | Shows the bot ping, prefix, owner mention and a hosting link. |
+| `/bugreport` | `/bugreport area:<Bot\|Panel web> descripcion:<text> [pasos:<text>] [captura:<file>]` | Anyone (5-minute cooldown) | Sends a bug report to `BUG_REPORT_CHANNEL_ID` and by DM to the owner. |
 | `/help` | `/help` | Anyone | Shows a hardcoded list of commands (ephemeral in slash mode). |
 | `/ping` | `/ping` (prefix `<prefix>ping` or `<prefix>p`) | Anyone | Shows the gateway latency. |
 | `/report` | `/report razon:<text>` | Anyone | Sends a report to a staff channel, with the reporter's tag and ID. |
@@ -54,6 +55,22 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **DB effects:** none. Reads `config.json` when the module loads.
 - **Related events:** none.
 - **Example:** `/botinfo`.
+
+### `/bugreport`
+
+- **File:** `commands/utility/bugreport.js`
+- **Usage:** `/bugreport area:<Bot|Panel web> descripcion:<text> [pasos:<text>] [captura:<file>]`, or `<prefix>bugreport area:Bot descripcion:<text> [pasos:<text>]`. In prefix mode `area` takes the choice name or value (`Bot`, `Panel web`, `bot`, `dashboard`), and `captura` is not available (attachments are slash only).
+- **Options:** `area` (required choice: `Bot` / `Panel web`), `descripcion` (required, 10 to 1,000 characters), `pasos` (optional, up to 1,000 characters), `captura` (optional attachment).
+- **Permission:** none. Any member can report.
+- **Cooldown:** one delivered report per user every 5 minutes (in memory, reset on restart). A report that reached neither the channel nor the owner does not start the cooldown, so the member can try again at once.
+- **Behavior:**
+  1. Slash mode defers an ephemeral reply; prefix mode answers with a normal reply at the end (the prefix layer cannot edit the member's message).
+  2. Builds an embed: area in the title, description, steps ("No indicados" when empty), reporter (mention, tag, ID), server and channel. Text is scrubbed of secrets (same rules as the error reports) and cut to Discord's embed limits.
+  3. The capture is only included when its URL is on Discord's CDN (`cdn.discordapp.com`, `media.discordapp.net`). PNG, JPEG, GIF and WebP files are shown as the embed image; any other file is linked. Discord CDN links expire after about a day.
+  4. Posts the embed to `BUG_REPORT_CHANNEL_ID` and sends the same embed by DM to `OWNER_ID`. No message pings anyone.
+  5. Replies "¡Gracias! Tu reporte fue enviado al equipo." when the channel post worked, a note that only the owner got it when only the DM worked, or "No se pudo enviar tu reporte" when both failed. Failures are written to the console without a second error DM.
+- **DB effects:** none.
+- **Configuration note:** needs `BUG_REPORT_CHANNEL_ID` in `config.json`, and the owner must allow DMs from the bot.
 
 ### `/help`
 

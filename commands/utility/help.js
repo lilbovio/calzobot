@@ -41,7 +41,7 @@ module.exports = {
             /* Hardcoded list. Commands not listed here include /help, /say, /setwelcome, /set_tickets_config, /set_auditory_channel, and the moderation commands ban, kick, unlock, removewarn, seejail, jailhistory. See the docs. */
             .addFields(
                 { name: '⚔️ Moderación', value: '`/jail`, `/warn`, `/seewarns`, `/free`, `/lock`, `/setprefix`' },
-                { name: '🔧 Utilidad', value: '`/ping`, `/afk`, `/report`, `/botinfo`' },
+                { name: '🔧 Utilidad', value: '`/ping`, `/afk`, `/report`, `/botinfo`, `/bugreport`' },
                 { name: '💰 Economía', value: '`/balance [usuario]`, `/work`, `/steal [usuario]`, `/transfer [usuario] [monto]`' },
                 { name: '🎲 Apuestas', value: '`/bet create`, `/bet list`, `/bet view`, `/bet wager`, staff: `/bet close`, `/bet resolve`, `/bet cancel`' }
             )
