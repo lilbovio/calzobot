@@ -38,10 +38,10 @@ Two permission models coexist:
 | `/ban` | `/ban usuario [razon] [tiempo] [borrar_mensajes]` | Discord *Ban Members* | Bans a cached member. Optional duration, at most 365 days (lifted by the scheduler). Optional history cleanup (none, 1 h, 24 h, 7 d). |
 | `/kick` | `/kick usuario [razon] [borrar_mensajes]` | Discord *Kick Members* | Kicks a cached member. Optionally deletes up to N of their messages in the current channel. |
 | `/jail` | `/jail usuario tiempo [razon]` | Staff + Discord *Moderate Members* | Strips roles, gives the jail role, saves old roles. Released automatically by the scheduler (at most 365 days). |
-| `/free` | `/free usuario` | Staff (`isStaff`) | Releases a jailed user now and restores their roles. |
+| `/free` | `/free usuario` | Staff (`isStaff`) + hierarchy check | Releases a jailed user now and restores their roles. |
 | `/seejail` | `/seejail usuario` | Staff (`isStaff`) | Shows remaining jail time, reason and `timesJailed` (ephemeral). |
 | `/jailhistory` | `/jailhistory usuario` | Staff (`isStaff`) | Lists Jail records for a user. In practice at most one entry (see section 4). |
-| `/warn` | `/warn usuario razon` | Staff (`isStaff`) | Records a warning, posts it in the channel, DMs the user. |
+| `/warn` | `/warn usuario razon` | Staff (`isStaff`) + hierarchy check | Records a warning, posts it in the channel, DMs the user. |
 | `/seewarns` | `/seewarns usuario` | Staff (`isStaff`) | Lists all warnings for a user (public embed). |
 | `/removewarn` | `/removewarn usuario numero` | Staff (`isStaff`) | Deletes the warning at position `numero` (1-based). |
 | `/lock` | `/lock` | Discord *Manage Channels* + staff | Denies `SendMessages` for `@everyone` in the current channel. |
@@ -69,9 +69,9 @@ Two permission models coexist:
   1. Rejects self-ban.
   2. Looks the target up with `fetchTargetMember()` (cache, then the API). A user who is not in the guild gets "Usuario no encontrado"; any other lookup error (network) gives the generic error reply. Banning a user who is not in the server is not supported.
   3. Runs `checkModerationTarget(..., { action: 'ban' })` (section 6.1). A refusal is an ephemeral message and nothing is changed.
-  4. If `tiempo` is given, parses it with `ms()`. Anything that is not a finite number above 0, or is over 365 days, gets an error reply before the ban.
+  4. If `tiempo` is given, parses it with `ms()`. Anything that is not a finite number above 0, or is over 365 days, gets an error reply before the ban. A temporary ban while MongoDB is down (`isDbReady()`, `utils/dbReady.js`) is refused here with the ephemeral "base de datos no disponible" message, before the ban.
   5. Calls `member.ban({ reason, deleteMessageSeconds: borrar_mensajes })`.
-  6. Temporary ban: upserts a `TempBan` document (`guildId`, `userId`, `expiresAt`, `reason`, `moderatorId`), so a second temporary ban replaces the first expiry. Permanent ban: deletes any `TempBan` for the user, so an earlier temporary ban does not lift it.
+  6. Temporary ban: upserts a `TempBan` document (`guildId`, `userId`, `expiresAt`, `reason`, `moderatorId`), so a second temporary ban replaces the first expiry. Permanent ban: deletes any `TempBan` for the user, so an earlier temporary ban does not lift it. A permanent ban while MongoDB is down still bans; the delete is skipped (it would wait 10 s for the mongoose buffer and miss Discord's 3 s reply limit) and the reply warns that an older `TempBan` may still lift it.
   7. Replies with a red embed (public).
 - **DB effects:** upserts or deletes one `TempBan` document.
 - **Unban:** done by the scheduler when `expiresAt` passes (section 4.3), which posts a "Usuario Desbaneado" embed to `LOG_CHANNEL_ID`. If the user was already unbanned by hand (Discord error 10026, Unknown Ban), the record is just removed.
@@ -101,7 +101,8 @@ Two permission models coexist:
   - `usuario` (required).
   - `tiempo` (required): integer followed by `d`, `h` or `m`. Anything else, `0`, and more than 365 days are rejected. Example: `1d`, `5h`, `30m`.
   - `razon` (optional, default `No especificada`, at most 500 characters).
-- **Permission:** staff (`isStaff`, checked first in `execute()`: the owner or a `MOD_ROLES` role) **and** Discord *Moderate Members* (default member permission, enforced for slash commands and for prefix commands). The target must also pass the hierarchy check (section 6.1, `action: 'jail'`, which needs the bot's highest role above the target's), before any database or role change.
+- **Permission:** staff (`isStaff`, checked first in `execute()`: the owner or a `MOD_ROLES` role) **and** Discord *Moderate Members* (default member permission, enforced for slash commands and for prefix commands). The target must also pass the hierarchy check (section 6.1, `action: 'jail'`, which needs the bot's highest role above the target's), before any database or role change. The jail role does not count in that check; on a re-jail the saved `rolesPrevios` do.
+- **Database down:** answered at once with an ephemeral "base de datos no disponible" message (`utils/dbReady.js`), before anything else is read.
 - **Behavior:** see section 4 (the jail system).
 - **DB effects:** creates or updates one `Jail` document.
 - **Logging:** the release is logged to `LOG_CHANNEL_ID`. The jail action itself is not logged anywhere; it only produces the public embed.
@@ -112,11 +113,13 @@ Two permission models coexist:
 ### 3.4 `/free`
 
 - **Usage:** `/free usuario:<user>`
-- **Permission:** staff (`isStaff`: the owner or a `MOD_ROLES` role).
+- **Permission:** staff (`isStaff`: the owner or a `MOD_ROLES` role). The target must also pass the hierarchy check (section 6.1, `action: 'free'`).
 - **Behavior:**
-  1. Reads the user's `Jail` document. If none exists: "Este usuario no está en Jail."
-  2. Calls `releaseJail()` from `services/moderationScheduler.js`, the same routine as the automatic release (section 4.3): restore roles, then delete the record, DM the user, post to `LOG_CHANNEL_ID`.
-  3. Replies by result: released, a green embed (public); member left the server, an ephemeral note that the record was removed; roles could not be restored, an ephemeral error saying the user is still jailed (the record is kept).
+  1. With MongoDB down, replies at once with the ephemeral "base de datos no disponible" message (`utils/dbReady.js`).
+  2. Reads the user's `Jail` document. If none exists: "Este usuario no está en Jail."
+  3. Looks the member up with `fetchTargetMember()` and runs `checkModerationTarget(..., { action: 'free', ignoreRoleIds: [JAIL_ROLE_ID], extraRoleIds: rolesPrevios })`: the jail role does not count, the roles the member had before the jail do. A user who is not in the server is not checked (the release then just removes the record). A refusal is ephemeral and nothing is changed. A failed lookup (network) gives the generic error reply.
+  4. Calls `releaseJail()` from `services/moderationScheduler.js`, the same routine as the automatic release (section 4.3): restore roles, then delete the record, DM the user, post to `LOG_CHANNEL_ID`.
+  5. Replies by result: released, a green embed (public); member left the server, an ephemeral note that the record was removed; roles could not be restored, an ephemeral error saying the user is still jailed (the record is kept).
 - **DB effects:** deletes the `Jail` document, except when the restore fails.
 - **Example:** `/free usuario:@user`
 
@@ -145,10 +148,11 @@ Two permission models coexist:
 - **Permission:** staff (`isStaff`), checked in code. No Discord default permission is set, so the command is visible to everyone in the picker. A non-staff caller gets an ephemeral denial.
 - **Behavior:**
   1. Rejects self-warn.
-  2. Checks staff (`isStaff`).
-  3. Creates a `Warns` document.
-  4. Replies with a yellow embed (public) showing moderator, reason and date.
-  5. DMs the user a warning embed (failure only logged to the console).
+  2. Checks staff (`isStaff`). With MongoDB down, replies at once with the ephemeral "base de datos no disponible" message.
+  3. Looks the member up and runs `checkModerationTarget()` with no `action` (section 6.1; no bot-capability rule) and `ignoreRoleIds: [JAIL_ROLE_ID]`; when the member has a `Jail` record, its `rolesPrevios` are passed as `extraRoleIds`, as in `/free`. A user who is not in the server is not checked.
+  4. Creates a `Warns` document.
+  5. Replies with a yellow embed (public) showing moderator, reason and date.
+  6. DMs the user a warning embed (failure only logged to the console).
 - **DB effects:** creates one `Warns` document.
 - **Logging:** none to `LOG_CHANNEL_ID`.
 - **Example:** `/warn usuario:@user razon:Lenguaje ofensivo`
@@ -223,8 +227,8 @@ Config keys used:
 
 ### 4.2 Jailing (`/jail`)
 
-1. Check staff, fetch the target and run the hierarchy check (section 6.1). Then parse `tiempo` with `/^(\d+)([dhm])$/`. Convert to milliseconds. Reject 0 and anything over 365 days.
-2. Look up the existing record and build the reply embed. Nothing has changed yet.
+1. Check staff and that MongoDB is connected (`isDbReady()`), fetch the target, look up the existing record, and run the hierarchy check (section 6.1) with the jail role ignored and, on a re-jail, the record's `rolesPrevios` counted. So a moderator below the jail role can still jail or extend a jailed member who ranked below them, and a junior moderator cannot extend the jail of someone who outranked them before it. Then parse `tiempo` with `/^(\d+)([dhm])$/`. Convert to milliseconds. Reject 0 and anything over 365 days.
+2. Build the reply embed. Nothing has changed yet.
 3. **No record:** snapshot `member.roles.cache` into `rolesPrevios`, create the record (`timesJailed: 1`), then `member.roles.set([JAIL_ROLE_ID])` (plus `<PERSISTENT_ROLE_ID>` if the member has it). If the role change fails, the record is deleted again and the moderator gets an ephemeral error.
 4. **Record exists** (re-jail): `rolesPrevios` is kept, because it holds the original roles. `liberacion` and `razon` are replaced and `timesJailed` goes up by one. If the jail state was undone by hand (jail role missing, or other non-managed roles given back), the roles are set to the jail role (plus the persistent role) again; if that fails, the old values are written back.
 5. Reply with the jail embed (public). No timer is created.
@@ -257,6 +261,8 @@ Records whose guild is not in the client cache are skipped and retried on the ne
 
 On `guildMemberAdd` the bot looks up the member's `Jail` record in that guild. If it exists and `liberacion` is still in the future, `applyJailState()` (`services/moderationScheduler.js`) sets the roles to `jailRoleIds()`, the same list `/jail` uses (the persistent role only if the member has it, which a new joiner does not). `rolesPrevios` is not touched, so the release still restores the original roles. A notice goes to `LOG_CHANNEL_ID`: red "re-jaileado" when the roles were set, orange with a permissions hint when `roles.set` failed (nothing retries it). When the roles were set, a second check 15 s later removes roles that another bot added after the join (it re-reads the record first). An expired record is left to the scheduler. Errors are logged; the welcome message (`events/guildMemberAdd.js`) is a separate listener and runs regardless. Limits are listed in `docs/known-issues.md` N6.
 
+`events/jailRoleGuard.js` (`guildMemberUpdate`) covers roles added later: for 10 minutes after a member joins, if roles other than the jail roles, `@everyone` and managed roles are added and the member has an active `Jail` record, `applyJailState()` runs again. Its own update adds only jail roles, so it does not loop. It skips a member whose release is in progress (`isReleasing()` in `services/moderationScheduler.js`), so the roles `/free` restores are not taken away again. It does nothing while MongoDB is down, and it does not post to `LOG_CHANNEL_ID`. Staff who add roles by hand to a jailed member in those 10 minutes also see them removed.
+
 ---
 
 ## 5. Warn system
@@ -270,26 +276,26 @@ On `guildMemberAdd` the bot looks up the member's `Jail` record in that guild. I
 
 ## 6. Ban and kick details
 
-- `/ban`, `/kick` and `/jail` look the target up with `fetchTargetMember()` (`utils/permissions.js`): `members.fetch()`, which uses the cache first and the API otherwise, so a raw user ID works in prefix mode too. Only Unknown Member (10007) and Unknown User (10013) mean "not in the server"; a value that is not a snowflake is treated the same without calling the API; any other error is thrown and becomes the generic error reply. `/free` still uses the cache. Background on the cache:
+- `/ban`, `/kick`, `/jail`, `/free` and `/warn` look the target up with `fetchTargetMember()` (`utils/permissions.js`): `members.fetch()`, which uses the cache first and the API otherwise, so a raw user ID works in prefix mode too. Only Unknown Member (10007) and Unknown User (10013) mean "not in the server"; a value that is not a snowflake is treated the same without calling the API; any other error is thrown and becomes the generic error reply. Background on the cache:
   - `index.js` requests the `GuildMembers` intent, but discord.js uses `large_threshold: 50`, so in guilds above 50 members the initial `GUILD_CREATE` does not carry the offline members. They enter the cache only when they appear in an event.
   - **Slash mode is reliable:** for a user option, Discord sends the resolved member in the interaction and discord.js adds it to `guild.members.cache` before `execute` runs (`CommandInteraction.transformOption`). If the target is in the guild, the lookup succeeds.
-  - **Prefix mode is reliable for mentions only:** a mention in the message carries member data that discord.js caches. A raw user ID (`usuario:123...`) for an offline, never-seen member is not in the cache, so a cache-only lookup answers "Usuario no encontrado". This still applies to `/free`; `/ban`, `/kick` and `/jail` now fetch.
+  - **Prefix mode is reliable for mentions only:** a mention in the message carries member data that discord.js caches. A raw user ID (`usuario:123...`) for an offline, never-seen member is not in the cache, so a cache-only lookup answers "Usuario no encontrado". The commands listed above now fetch.
   - **Jail release (scheduler and `/free`):** uses `guild.members.fetch`, so it does not depend on the cache.
 - Both commands, and `/jail`, check role hierarchy first (section 6.1). Anything Discord still rejects is caught.
 - `/kick` writes nothing to the database or to `LOG_CHANNEL_ID`. `/ban` writes a `TempBan` record for temporary bans; the unban (not the ban) is logged.
 
 ### 6.1 Hierarchy check (`checkModerationTarget`)
 
-`checkModerationTarget(actor, target, { action })` in `utils/permissions.js` returns `{ ok }` or `{ ok: false, reason }` (the Spanish message shown, ephemeral). `/jail`, `/ban` and `/kick` call it after finding the target and before any side effect. Rules, in order:
+`checkModerationTarget(actor, target, { action, ignoreRoleIds, extraRoleIds })` in `utils/permissions.js` returns `{ ok }` or `{ ok: false, reason }` (the Spanish message shown, ephemeral). `/jail`, `/free`, `/warn`, `/ban` and `/kick` call it after finding the target and before any side effect. Rules, in order:
 
 1. No target: allowed (the commands refuse a missing target themselves before calling it).
 2. Target is the caller: refused.
 3. Target is the server owner: refused, for everyone.
 4. Caller is the server owner or `OWNER_ID`: rule 5 is skipped.
-5. Target's highest role position is **equal to or above** the caller's: refused. If either position is missing (raw or partial member data), the check refuses (fails closed).
-6. The bot cannot act on the target: refused with "No puedo moderar a ese usuario". `jail` checks `member.manageable`, `ban` `member.bannable`, `kick` `member.kickable` (all: the bot's highest role is above the target's, and for ban/kick the bot has the permission). Applies to owners too, so they get a clear message instead of a Discord error.
+5. Target's highest role position is **equal to or above** the caller's: refused. If either position is missing (raw or partial member data), the check refuses (fails closed). The target's position is the highest of its current roles minus `ignoreRoleIds`, plus the roles in `extraRoleIds` (looked up in the guild role cache; deleted roles and IDs in `ignoreRoleIds` are skipped). With neither list (`/ban`, `/kick`), it is `roles.highest`, as before.
+6. The bot cannot act on the target: refused with "No puedo moderar a ese usuario". `jail` and `free` check `member.manageable`, `ban` `member.bannable`, `kick` `member.kickable` (all: the bot's highest role is above the target's, and for ban/kick the bot has the permission). Without an action (`/warn`) this rule is skipped. Applies to owners too, so they get a clear message instead of a Discord error.
 
-`/free` and `/warn` do not use it yet (`docs/known-issues.md` N7).
+`/jail`, `/free` and `/warn` pass `ignoreRoleIds: [JAIL_ROLE_ID]`, so a jailed member is compared by their real roles, not by the jail role. The persistent role is **not** ignored: it is a real role the member held before the jail (it is also in `rolesPrevios`), so ignoring it would only let a lower moderator start a new jail on someone it ranks above them. On a re-jail, on `/free` and on `/warn` of a jailed member, `extraRoleIds` is the record's `rolesPrevios`, so a junior moderator cannot extend or end the jail of someone who outranked them before it.
 
 ---
 
@@ -416,6 +422,7 @@ No moderation action is audited. Verified: `utils/auditHelper.js` is required on
 - Fire-and-forget replies and sends in `ban.js`, `kick.js`, `jail.js`, `free.js` and the scheduler have a `.catch`. `removewarn.js` still has two un-awaited replies; `index.js` logs such unhandled rejections instead of letting them stop the bot.
 - The scheduler catches every error per record and per pass; nothing escapes the interval.
 - Prefix invocations are wrapped by `createMessageHandler` in `utils/interactionCompat.js`, which replies with a generic message.
+- MongoDB down after startup: `/jail`, `/free`, `/warn`, `/seejail`, `/jailhistory`, `/seewarns` and `/removewarn` check `isDbReady()` (`utils/dbReady.js`) after the staff check and reply at once with an ephemeral "base de datos no disponible" message, instead of waiting 10 s for the mongoose buffer and missing Discord's 3 s limit. `/ban` refuses only temporary bans; a permanent ban still works.
 
 ---
 

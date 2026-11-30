@@ -76,6 +76,7 @@ firing on discord.js v15. Switching both to `Events.ClientReady` is a safe chang
 | `events/messageCreate.js` | `messageCreate` | `on` | AFK handling and prefix command dispatch |
 | `events/guildMemberAdd.js` | `guildMemberAdd` | `on` | Welcome embed for new members, from the database |
 | `events/jailRejoin.js` | `guildMemberAdd` | `on` | Re-applies the jail roles to a member who rejoins during an active jail, and logs it |
+| `events/jailRoleGuard.js` | `guildMemberUpdate` | `on` | Removes roles added to a jailed member in the first 10 minutes after they join (auto-roles, onboarding) |
 | `events/youtubeVideos.js` | `ready` | `once` | Polls YouTube every 5 minutes and announces new uploads |
 | `events/errorCreate.js` | `error` | `on` | Logs client errors to the console and to a log channel |
 | `events/moderationScheduler.js` | `clientReady` | `once` | Starts the moderation scheduler (jail releases, temporary-ban expiries) |
@@ -236,6 +237,17 @@ A second, independent `guildMemberAdd` listener; the welcome message still runs.
 4. When the roles were set, one more check 15 s later (`recheckJailState`): it re-reads the record (skipped if the member was freed or the sentence ended), and if roles other than the jail roles appeared meanwhile (another bot's auto-role), sets the jail roles again and logs a console warning. The timer is `unref()`ed.
 
 Every error (database, Discord) is caught and logged, so nothing reaches the client `error` event. See [moderation.md](./moderation.md) section 4.5.
+
+## `jailRoleGuard.js` (roles added after a rejoin)
+
+A `guildMemberUpdate` listener for roles added later than the 15 s recheck above (known issue N6 b: auto-role bots that wait for membership screening, Discord onboarding). Needs the `GuildMembers` intent, which `index.js` requests; members who joined are in the cache, so no partials are needed. Checks, cheapest first:
+
+1. Bots are ignored. Only members who joined in the last 10 minutes (`joinedTimestamp`) are checked, so staff changes on long-standing members are never touched.
+2. Only roles added by this update count, minus `@everyone`, the jail role, the persistent role and managed roles (the bot cannot remove those). The update made by `applyJailState()` adds only jail roles, so the guard does not loop.
+3. Skipped while `releaseJail()` is restoring that member's roles (`isReleasing()`), so `/free` is not undone. Skipped while MongoDB is down (`isDbReady()`).
+4. Same lookup as `jailRejoin.js`: a `Jail` record whose `liberacion` is still in the future. Then `applyJailState()` sets the jail roles again and a console line lists the removed roles. Nothing is posted to `LOG_CHANNEL_ID`.
+
+Every error is caught and logged.
 
 ## `youtubeVideos.js` (YouTube notifier)
 

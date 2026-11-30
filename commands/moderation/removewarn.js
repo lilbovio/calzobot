@@ -15,6 +15,7 @@
 const { SlashCommandBuilder } = require('@discordjs/builders');
 const WarnSchema = require('../../models/warnSchema');
 const { isStaff } = require('../../utils/permissions');
+const { isDbReady, DB_UNAVAILABLE } = require('../../utils/dbReady');
 
 module.exports = {
     /**
@@ -44,6 +45,11 @@ module.exports = {
         // Permisos
         if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
+        }
+
+        /* Checked before any database read or write. */
+        if (!isDbReady()) {
+            return interaction.reply({ content: DB_UNAVAILABLE, ephemeral: true });
         }
 
         /* Unsorted query; array order defines the warn numbers. Full documents are logged to the console. */
