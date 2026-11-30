@@ -65,7 +65,7 @@ const { Routes } = require('discord-api-types/v10');
 const fs = require('fs');
 const path = require('path');
 const mongoose = require('mongoose');
-/* Runtime config: the keys of config.json plus the two secrets read from the environment. This object is a snapshot taken at startup; later edits to config.json are not seen here until restart. */
+/* Runtime config: the keys of config.json plus the two secrets read from the environment. This object is a snapshot taken at startup, before services/settingsService.js applies the MongoDB settings, so the editable keys (SETTINGS_KEYS) must be read from liveConfig below, never from here. */
 const config = {
     ...require('./config.json'),
     TOKEN: process.env.DISCORD_TOKEN,
@@ -75,6 +75,10 @@ const config = {
 /* Event loader and service modules. The services keep in-memory caches that are filled from MongoDB by load() inside connectMongo(). */
 const loadEvents = require('./handlers/eventHandler.js');
 const prefixService = require('./services/prefixService.js');
+/* Editable settings stored in MongoDB (see services/settingsService.js). Used after connectMongo(), before login. */
+const settingsService = require('./services/settingsService.js');
+/* Live cached config.json object: the one settingsService updates. The snapshot above does not change after startup. */
+const liveConfig = require('./config.json');
 const afkService = require('./services/afkService.js');
 const { createMessageHandler } = require('./utils/interactionCompat.js');
 /* Partials lets the message events fire for messages that are not in the cache (see partials below). */
@@ -226,7 +230,7 @@ loadEvents(client);
 /* 'ready' is the deprecated name of Events.ClientReady ('clientReady') in discord.js 14.27: it still fires, with a one-time DeprecationWarning, but will not in v15. Runs once when the gateway is ready. It posts an "online" embed to LOG_CHANNEL_ID, sets the presence, and registers the slash commands. The registration call replaces the whole command set of the guild GUILD_ID, so commands that were removed from the code disappear from that guild on the next start. Global commands are not touched. */
 client.once('ready', async () => {
     console.log(`✅ Bot iniciado como ${client.user.tag}`);
-    const logChannel = client.channels.cache.get(config.LOG_CHANNEL_ID);
+    const logChannel = client.channels.cache.get(liveConfig.LOG_CHANNEL_ID);
     if (logChannel) {
         const embed = new EmbedBuilder()
             .setColor(0x00ff00)
@@ -327,7 +331,9 @@ async function backfillMessageCreatedAt() {
 
 /**
  * Connects to MongoDB (with retries, see connectMongoWithRetry), checks whether the deployment supports
- * transactions, loads the prefix and AFK caches, and then logs the Discord client in.
+ * transactions, loads the prefix and AFK caches, applies the editable settings from MongoDB and starts their live
+ * reload (services/settingsService.js), and then logs the Discord client in, so every 'ready' handler (online embed,
+ * moderation scheduler, YouTube notifier) already sees the MongoDB values.
  * If the initial connection fails after all retries, the function rejects and the bot does not log in.
  * Later outages do not stop the bot: the 'disconnected' and 'reconnected' listeners below only report them,
  * and mongoose reconnects by itself.
@@ -364,6 +370,14 @@ async function connectMongo() {
     await prefixService.load();
     console.log(`Prefijos por defecto: ${prefixService.defaultPrefixes().join(', ')}`);
     await afkService.load();
+    /* Editable settings come from MongoDB. A failed load is logged and the config.json values stay in use. watch() runs
+       anyway: its change stream and polling fallback pick the settings up once the database answers. It never throws. */
+    try {
+        await settingsService.load(config.GUILD_ID);
+    } catch (err) {
+        console.error('⚠️ No se pudieron cargar los ajustes desde MongoDB. Se usan los valores de config.json:', err.message);
+    }
+    settingsService.watch(config.GUILD_ID);
     await client.login(config.TOKEN);
 }
 

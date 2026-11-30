@@ -29,8 +29,14 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `events/jailRejoin.js`: when a member with an active jail rejoins the server, the jail roles are put back and a notice is posted to `LOG_CHANNEL_ID` (a warning notice if the roles could not be set). A second check 15 s later removes roles another bot added after the join. See N3.
 - MongoDB `disconnected` / `reconnected` events are logged after startup, so an outage is visible in the console (H12).
 - `MONGO_DNS_SERVERS` (optional, comma-separated IPs) sets the DNS servers used for the MongoDB `mongodb+srv://` lookup, for networks whose router DNS refuses SRV queries. See `docs/configuration.md`.
+- Editable settings in MongoDB with live reload (`services/settingsService.js`, collection `guildsettings`): `LOG_CHANNEL_ID`, `AUDITORY_CHANNEL_ID`, `REPORT_CHANNEL_ID`, `JAIL_ROLE_ID`, `TICKETS_CATEGORY_ID`, `videosChannel`, `youtubeChannelId` and `MOD_ROLES`. A change made by a command or the web dashboard applies without a restart (change stream, or polling every 30 s without one). Per-guild prefix changes made by another process refresh the prefix cache the same way. See `docs/settings-service.md`.
+- Activity log of settings changes (collection `settingschanges`, kept 180 days): who changed which key, from where (`command`, `dashboard`, `import`), old and new value.
+- Bot heartbeat: the bot writes its status (ping, member count, version, last seen) to `botstatuses` every 30 s, so the dashboard can show whether it is online.
 
 ### Changed
+
+- `/set_auditory_channel` and `/set_tickets_config` save to MongoDB instead of `config.json`. `config.json` is no longer written at runtime. While MongoDB is down they answer at once with an error instead of timing out.
+- `/jail` refuses with an error when no jail role is configured, and the YouTube notifier reads its channels on every poll (a channel set later starts working without a restart; nothing is queried while either is unset).
 
 - Rewrote `README.md` as an onboarding guide for new developers: test vs production bot rules, setup, project structure, documentation index, workflow (branch → CHANGELOG → `npm run ci` → PR) and CI.
 - `docs/configuration.md`: local setup now uses `.env.example` and `npm start`.
@@ -96,8 +102,10 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Mongoose creates the TTL index (`createdAt_1`) and the `messageID_1` index on startup; no manual step. If the retention is changed later, the existing TTL index must be changed by hand (see `models/messageSchema.js`).
 - Intents are unchanged (Message Content was already enabled; no change in the Developer Portal). Only partials were added.
 - Tickets opened before this deploy have no opener marker in their topic; only staff can close them.
-- `TICKETS_CATEGORY_ID` is now stored in the project `config.json` the first time `/set_tickets_config` runs (it was never persisted before). Run the command once after deploying. The bot process needs write access to `config.json` and to its folder (the save writes `config.json.tmp` and renames it). If the deployment overwrites `config.json` from git, the saved values for `TICKETS_CATEGORY_ID` and `AUDITORY_CHANNEL_ID` are lost.
+- `TICKETS_CATEGORY_ID` is now persisted (it was never persisted before), in MongoDB (see the settings note below). Run `/set_tickets_config` once after deploying if `config.json` has no `TICKETS_CATEGORY_ID` to import. The bot no longer needs write access to `config.json`.
 - The old `/set_tickets_config` left a full copy of the config (all server IDs) in `config.json` two folders above the folder the bot was started from. Check the production host for that stray file and delete it.
+- Settings in MongoDB: on the first start after this deploy the bot imports `LOG_CHANNEL_ID`, `AUDITORY_CHANNEL_ID`, `REPORT_CHANNEL_ID`, `JAIL_ROLE_ID`, `TICKETS_CATEGORY_ID`, `videosChannel`, `youtubeChannelId` and `MOD_ROLES` from `config.json` into the `guildsettings` collection (console line `[settings] Ajustes del servidor ... importados`). Check `config.json` holds the right production values before that first start. After the import, change these settings only with the commands or the dashboard: editing them in `config.json` has no effect any more (a key missing from the MongoDB document is the only case where `config.json` is still used).
+- Live reload of settings needs MongoDB as a replica set (Atlas always is). On a standalone server the bot falls back to reading the settings every 30 s, and prefix changes made from the dashboard apply after a restart.
 
 ## 2026-11-29
 

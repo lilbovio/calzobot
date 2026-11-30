@@ -379,6 +379,8 @@ Found while reviewing `fix/privacy-tickets-say`.
 
 Found while reviewing `fix/config-writes-prefix-validation`.
 
+**Status: mostly fixed in `feat/guild-settings-mongo`.** The editable keys live in MongoDB (`guildsettings`, `services/settingsService.js`) and `config.json` is no longer written at runtime, which fixes (a) and (d); (c) is fixed for the online embed, which now reads the live object. (b) remains: the bot still uses one document, for `GUILD_ID`, and applies it to the global config object, so it is still single-guild. See N15 to N18 for follow-ups.
+
 - **Where:** `utils/configStore.js`, `commands/utility/setTicketsConfig.js`, `commands/utility/setAuditoryChannel.js`.
 - **What goes wrong:** (a) `TICKETS_CATEGORY_ID` and `AUDITORY_CHANNEL_ID` are written into a file that git tracks, so a deploy that resets or pulls `config.json` loses them or conflicts with them. (b) The values are global, not per guild; the bot is effectively single-guild. (c) `index.js` builds its own snapshot of `config.json` at startup, which `updateConfig()` does not update; today it only reads keys that are never written at runtime, but a future runtime key read through that snapshot would need a restart. (d) A manual edit of `config.json` while the bot runs is not seen by the cached object, and the next `updateConfig()` writes the edited disk content back while the cache keeps the old values for the other keys.
 - **Fix:** move per-guild settings to MongoDB, or at least keep runtime values in an untracked file next to `config.json`.
@@ -390,6 +392,38 @@ Found while reviewing `fix/config-writes-prefix-validation`.
 - **Where:** `utils/interactionCompat.js` `coerce()`, `commands/utility/setTicketsConfig.js`.
 - **What goes wrong:** (a) `channel_types` is not applied in prefix mode, so a command must check the channel type itself (`/set_auditory_channel` and `/set_tickets_config` do). (b) Ephemeral replies are still public in prefix mode (H6), including the new error replies of the two `set_*` commands. (c) `/set_tickets_config` saves the category before posting the panel and does not check the bot's permissions in the current channel first, so a missing Send Messages / Embed Links permission gives "La categoría se guardó, pero no pude enviar el panel" instead of a refusal before saving.
 - **Fix:** (a) check `option.channel_types` against `channel.type` in `coerce()`. (c) check `permissionsFor(guild.members.me)` on the current channel before saving.
+
+### N15. Prefix changes from the dashboard need a replica set
+
+Found while reviewing `feat/guild-settings-mongo`.
+
+- **Where:** `services/settingsService.js` `watch()`, `services/prefixService.js`.
+- **What goes wrong:** the `prefixes` change stream has no polling fallback (only `guildsettings` has one). On a standalone MongoDB server a prefix set from the dashboard only applies after a restart.
+- **Fix:** poll `prefixService.load()` while the prefix stream is down, like the settings.
+
+### N16. Cleared settings: readers that only skip silently
+
+Found while reviewing `feat/guild-settings-mongo`.
+
+- **Where:** readers of `config.<KEY>` for the keys in `SETTINGS_KEYS`.
+- **What goes wrong:** a key cleared in the dashboard (`null`) becomes `undefined`. No reader crashes (checked: `/report`, `/say`, audit, tickets, jail, scheduler, rejoin, YouTube notifier, online embed), but most of them just skip quietly: no log line in the log channel, tickets created without a category, and the rejoin re-jail (`events/jailRejoin.js`) cannot set roles when `JAIL_ROLE_ID` is missing (the error is logged). Only `/jail` refuses with a clear message.
+- **Fix:** have the dashboard warn before clearing a key that is in use, or log once per missing key.
+
+### N17. `config.json` snapshot in `index.js`
+
+Found while reviewing `feat/guild-settings-mongo`.
+
+- **Where:** `index.js` (`const config = { ...require('./config.json'), ... }`).
+- **What goes wrong:** the snapshot is taken before the MongoDB settings are applied. Today `index.js` reads only `GUILD_ID`, `CLIENT_ID`, `TOKEN` and `MONGO_URI` from it (the online embed uses the live object), but a future read of an editable key through the snapshot would get the `config.json` value.
+- **Fix:** read editable keys only through `liveConfig` (comment in `index.js`), or drop the snapshot for non-secret keys.
+
+### N18. Import race on a brand-new collection
+
+Found while reviewing `feat/guild-settings-mongo`.
+
+- **Where:** `services/settingsService.js` `importFromConfig()`.
+- **What goes wrong:** a concurrent import relies on the unique index on `guildId` to turn the second insert into a duplicate-key error. Mongoose builds that index in the background on the first connection; if two inserts ran before the index existed (bot and another process importing at the same moment on a fresh database), two documents could be created and the index build would then fail. Only the dashboard could race the bot, and per `dashboard/CONTRACT.md` it never inserts.
+- **Fix:** if it ever matters, `await GuildSettings.init()` before the import.
 
 ---
 

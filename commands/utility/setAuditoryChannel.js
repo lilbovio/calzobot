@@ -9,11 +9,11 @@
  * in the chosen channel.
  *
  * Behavior: checks the channel type (text only, set in the option), checks the bot's permissions
- * there, then saves AUDITORY_CHANNEL_ID with updateConfig() (utils/configStore.js). That writes
- * config.json and updates the cached config object, so the audit code (utils/auditHelper.js and
- * events/auditored/*) uses the new channel at once, without a restart.
+ * there, then saves AUDITORY_CHANNEL_ID with updateConfig() (utils/configStore.js). That writes the
+ * GuildSettings document in MongoDB and applies the value to the cached config object, so the audit code
+ * (utils/auditHelper.js and events/auditored/*) uses the new channel at once, without a restart.
  *
- * Database: none. Only config.json is modified.
+ * Database: GuildSettings (through services/settingsService.js), with an activity-log entry in SettingsChange.
  */
 const { SlashCommandBuilder } = require('@discordjs/builders');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
@@ -34,7 +34,7 @@ module.exports = {
         .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
 
     /**
-     * Runs /set_auditory_channel: validates the channel and the bot's permissions, then saves the channel ID to config.json.
+     * Runs /set_auditory_channel: validates the channel and the bot's permissions, then saves the channel ID in MongoDB (GuildSettings).
      *
      * @param {import('discord.js').ChatInputCommandInteraction} interaction The slash interaction, or the compatibility object in prefix mode.
      * @returns {Promise<void>} Resolves after the reply is sent.
@@ -64,11 +64,11 @@ module.exports = {
         }
 
         try {
-            /* Saves to config.json and to the cached object, so the change applies immediately. */
-            await updateConfig({ AUDITORY_CHANNEL_ID: channel.id });
+            /* Saves to MongoDB and to the cached config object, so the change applies immediately. Fails at once while the database is down. */
+            await updateConfig({ AUDITORY_CHANNEL_ID: channel.id }, { actorId: interaction.user.id, actorTag: interaction.user.tag, source: 'command' });
         } catch (err) {
-            console.error('No se pudo actualizar config.json:', err);
-            return interaction.reply({ content: '❌ No se pudo cambiar el canal para los logs. Revisá permisos de escritura en el archivo config.json.', flags: [64] });
+            console.error('No se pudo guardar AUDITORY_CHANNEL_ID en MongoDB:', err);
+            return interaction.reply({ content: '❌ No se pudo cambiar el canal para los logs. Revisá la conexión con la base de datos e intentá de nuevo.', flags: [64] });
         }
 
         return interaction.reply({ content: `🏓 Configuración actualizada. Los registros de auditoría van a ir a ${channel}.`, flags: [64] });

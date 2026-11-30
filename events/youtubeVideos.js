@@ -58,10 +58,10 @@ module.exports = {
    * @returns {Promise<void>} Resolves after the first poll. The interval keeps running in the background.
    */
   async execute(client) {
-    const videosChannel = client.channels.cache.get(config.videosChannel);
-    if (!videosChannel) {
-      console.error('❌ Canal de videos no encontrado.');
-      return;
+    /* videosChannel and youtubeChannelId are editable at runtime (services/settingsService.js), so they are read on
+       every poll. A missing value only skips the poll (no API quota used); it no longer stops the notifier. */
+    if (!client.channels.cache.get(config.videosChannel)) {
+      console.error('❌ Canal de videos no encontrado. Se reintenta en cada consulta.');
     }
 
     /* Without the key no poll is scheduled at all. */
@@ -73,6 +73,9 @@ module.exports = {
     /* One poll cycle. Errors are logged and swallowed so the interval keeps running. */
     const avisar = async () => {
       try {
+        const videosChannel = client.channels.cache.get(config.videosChannel);
+        /* Without a YouTube channel ID the search would not be filtered by channel, so nothing is queried. */
+        if (!videosChannel || !config.youtubeChannelId) return;
         const latestVideo = await fetchLatestVideo();
         if (!latestVideo) return;
 

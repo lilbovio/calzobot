@@ -86,6 +86,10 @@ module.exports = {
         }
 
         const jailRoleId = require('../../config.json').JAIL_ROLE_ID;
+        /* JAIL_ROLE_ID can be cleared from the dashboard (undefined on the config object). Nothing is written without it. */
+        if (!jailRoleId) {
+            return interaction.reply({ content: '❌ No hay un rol de Jail configurado. Configuralo desde el panel antes de usar este comando.', ephemeral: true });
+        }
 
         /* The existing Jail record is read before the hierarchy check, because a re-jail also compares the saved rolesPrevios. */
         const existingJail = await Jail.findOne({ userId: user.id, guildId: interaction.guild.id });

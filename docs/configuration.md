@@ -42,7 +42,7 @@ YOUTUBE_API_KEY=<YOUTUBE_API_KEY>
 
 ## config.json
 
-`config.json` is loaded with `require` in many modules, which all share one cached object. `index.js` copies it into its own snapshot at startup and adds `TOKEN` and `MONGO_URI` from the environment to that copy (the secrets never reach the cached object or the file). Two commands change configuration at runtime, `/set_auditory_channel` and `/set_tickets_config`. Both save through `updateConfig()` in `utils/configStore.js`, which writes the project `config.json` and updates the cached object, so the change takes effect at once and survives a restart. See [Runtime writes](#runtime-writes) below.
+`config.json` is loaded with `require` in many modules, which all share one cached object. `index.js` copies it into its own snapshot at startup and adds `TOKEN` and `MONGO_URI` from the environment to that copy (the secrets never reach the cached object or the file). The editable settings below live in MongoDB, not in `config.json`; see [Settings stored in MongoDB](#settings-stored-in-mongodb). `config.json` is never written at runtime.
 
 | Key | Type | Used in | Meaning |
 | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ YOUTUBE_API_KEY=<YOUTUBE_API_KEY>
 | `CLIENT_ID` | snowflake | `index.js` (REST route), `utils/auditHelper.js` | Application (bot) ID. Used to register slash commands and to ignore the bot's own audit entries. |
 | `GUILD_ID` | snowflake | `index.js` (`ready` handler) | The guild where slash commands are registered. Registration replaces all guild commands. |
 | `LOG_CHANNEL_ID` | snowflake | `index.js` (online embed), `commands/moderation/free.js`, `commands/moderation/jail.js`, `commands/utility/say.js` (one line per use) | Moderation and bot-status log channel. |
-| `AUDITORY_CHANNEL_ID` | snowflake | `utils/auditHelper.js`, `events/auditored/*.js` (ignores its own channel) | Channel where audit-log embeds are sent. Also written at runtime by `/set_auditory_channel` (effective at once). |
+| `AUDITORY_CHANNEL_ID` | snowflake | `utils/auditHelper.js`, `events/auditored/*.js` (ignores its own channel) | Channel where audit-log embeds are sent. Stored in MongoDB after the first start; changed by `/set_auditory_channel` (effective at once). |
 | `REPORT_CHANNEL_ID` | snowflake | `commands/utility/report.js` | Channel where `/report` posts reports (fetched, so it need not be cached). If it is missing or cannot be fetched, `/report` replies with an ephemeral error and sends nothing. Set it in the production `config.json`. |
 | `JAIL_ROLE_ID` | snowflake | `commands/moderation/jail.js` | Role given to jailed members. |
 | `MOD_ROLES` | snowflake[] | `utils/permissions.js`, moderation commands, `commands/utility/say.js`, `commands/utility/report.js` (roles pinged for each report), `events/buttonInteraction.js`, `events/selectMenuInteraction.js` | Roles that count as staff. |
@@ -64,22 +64,22 @@ Keys that are not in `config.json` but are used by code:
 
 | Key | Where | Notes |
 | --- | --- | --- |
-| `TICKETS_CATEGORY_ID` | Written by `/set_tickets_config` (`commands/utility/setTicketsConfig.js`), read by `events/selectMenuInteraction.js:68` | Category ID where ticket channels are created. Not in the committed `config.json`: it is added to the project `config.json` the first time the command runs and is kept across restarts from then on. While it is unset, ticket channels are created without a category. |
+| `TICKETS_CATEGORY_ID` | Written by `/set_tickets_config` (`commands/utility/setTicketsConfig.js`), read by `events/selectMenuInteraction.js:68` | Category ID where ticket channels are created. Stored in MongoDB (see below); imported from `config.json` only if the key is there on the first start. While it is unset, ticket channels are created without a category. |
 | `logChannelId` | `commands/moderation/ban.js` | Not a real key (the real one is `LOG_CHANNEL_ID`). Reads `undefined`. |
 
-### Runtime writes
+### Settings stored in MongoDB
 
-`/set_auditory_channel` (`AUDITORY_CHANNEL_ID`) and `/set_tickets_config` (`TICKETS_CATEGORY_ID`) call `updateConfig()` from `utils/configStore.js` (see [utils.md](./utils.md#configstorejs)). It:
+These keys are editable at runtime and live in the `guildsettings` collection (one document per guild, `guildId` = `GUILD_ID`): `LOG_CHANNEL_ID`, `AUDITORY_CHANNEL_ID`, `REPORT_CHANNEL_ID`, `JAIL_ROLE_ID`, `TICKETS_CATEGORY_ID`, `videosChannel`, `youtubeChannelId` and `MOD_ROLES` (the list is `SETTINGS_KEYS` in `models/guildSettingsSchema.js`).
 
-- uses the project `config.json` (path built from `__dirname`, independent of the working directory);
-- re-reads the file from disk and changes only the given key, so other keys and manual edits on disk are kept; the in-memory object is never written out;
-- keeps the file's formatting: an existing value is replaced in place and a new key is appended before the closing brace, so the git diff is one or two lines; indentation, CRLF/LF line endings and the trailing newline are kept;
-- writes `config.json.tmp` and renames it over `config.json` (listed in `.gitignore`), retrying the rename briefly on Windows lock errors;
-- updates the cached config object after the file is saved, so the new value is used at once.
+- **First start:** when the guild has no document, `services/settingsService.js` creates it from the values in `config.json` (one-time import, logged in `settingschanges` with source `import`).
+- **After the import MongoDB is the source of truth.** At startup, before login, the bot copies the document onto the cached `config.json` object, so every module reads the MongoDB values through `config.<KEY>`.
+- **Fallback rule:** a field with a value is used. A field set to `null` means "cleared": the key is `undefined` on the config object (`[]` for `MOD_ROLES`). Only a field that is **absent** from the document falls back to the value in `config.json`. Editing these keys in `config.json` therefore has no effect once they are imported.
+- **Changing them:** `/set_auditory_channel` and `/set_tickets_config` (through `updateConfig()` in `utils/configStore.js`, see [utils.md](./utils.md#configstorejs)) or the web dashboard. Every change is applied at once in the bot (change stream; polling every 30 s without a replica set) and logged in `settingschanges`. While MongoDB is disconnected the commands answer with an error at once.
+- **If MongoDB cannot be read at startup**, the `config.json` values stay in use and the settings are loaded (or imported) as soon as the database answers.
 
-The bot process needs write access to `config.json` **and** to the repository folder (for the temp file). `config.json` is tracked by git, so a deploy that resets it loses the saved values; run the commands again after such a deploy (see N13 in [known-issues.md](./known-issues.md)).
+See [settings-service.md](./settings-service.md) for the details.
 
-Before this fix, `/set_tickets_config` wrote to `'../../config.json'` relative to the working directory, which left a full copy of the config (all IDs) two folders above the repository. Check the host for such a stray file and delete it.
+Before the earlier `config.json` fix, `/set_tickets_config` wrote to `'../../config.json'` relative to the working directory, which left a full copy of the config (all IDs) two folders above the repository. Check the host for such a stray file and delete it.
 
 ## Running locally
 
@@ -117,7 +117,7 @@ The repository's `README.md` describes two bots: the production bot (`calzobot`)
 Rules for local work:
 
 - **Run and test only on the test server** (the one that uses the test bot's token and its `GUILD_ID`/`CLIENT_ID`). Do not run commands against the production community.
-- Keep `config.json` IDs for the test server when you test. `setAuditoryChannel` writes to the project file, so check `git diff` before you commit. (`setTicketsConfig` writes outside the repo; see above.)
+- Keep `config.json` IDs for the test server when you test. The `set_*` commands write to MongoDB, not to the file; use a test database, so the test bot never imports into or changes the production `guildsettings`.
 - Never put a production token in `.env` on a development machine.
 
 ## Troubleshooting

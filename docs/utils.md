@@ -9,7 +9,7 @@ The `utils/` folder holds helper modules shared by commands and events. None of 
 | [`auditHelper.js`](#audithelperjs) | Finds who performed a guild action and sends audit embeds | `events/auditored/*.js` |
 | [`interactionCompat.js`](#interactioncompatjs) | Runs slash-command definitions from prefix messages | `index.js` (for commands without `executeMessage`) |
 | [`dbReady.js`](#dbreadyjs) | Tells whether MongoDB is connected right now, and the reply to give when it is not | `commands/moderation/*`, `events/jailRoleGuard.js` |
-| [`configStore.js`](#configstorejs) | Saves keys to `config.json` at runtime and updates the cached config object | `commands/utility/setAuditoryChannel.js`, `commands/utility/setTicketsConfig.js` |
+| [`configStore.js`](#configstorejs) | Saves editable settings to MongoDB (through `services/settingsService.js`) and updates the cached config object | `commands/utility/setAuditoryChannel.js`, `commands/utility/setTicketsConfig.js` |
 | `economyErrors.js` | Maps economy error codes to messages. Not documented here. | `commands/economy/*` |
 
 ## format.js
@@ -98,25 +98,19 @@ if (!isDbReady()) {
 
 ## configStore.js
 
-Runtime writes to the project `config.json`. Every module that does `require('../config.json')` gets the same cached object; `updateConfig()` writes the file and then assigns the new values to that object, so they apply at once without a restart.
+Runtime writes of the editable settings. It no longer writes `config.json`: `updateConfig()` is a thin wrapper over `settingsService.update(GUILD_ID, changes, meta)` (see [settings-service.md](./settings-service.md)), which saves the keys in the MongoDB `guildsettings` document, logs one `settingschanges` entry per changed key, and assigns the new values to the cached `config.json` object, so they apply at once without a restart and survive restarts.
 
 | Export | Signature | Behavior |
 | --- | --- | --- |
-| `updateConfig` | `updateConfig(changes) => Promise<void>` | `changes` is a plain object of key to value. Re-reads `config.json` from disk (path from `__dirname`), applies only those keys, writes `config.json.tmp` and renames it over `config.json` (3 attempts, 100 ms apart, on `EPERM`/`EBUSY`/`EACCES`), then updates the cached object. Calls are queued, so two saves at the same time cannot lose each other's change. Rejects on a non-object argument, a read/parse error or a write error; the cached object is then unchanged. |
-
-Details:
-
-- The cached object is never serialized. The file is built from the disk copy plus `changes`, so values added to the cached object at runtime cannot leak into the file. (`index.js` puts `TOKEN` and `MONGO_URI` on its own copy, not on the cached object.)
-- Formatting is kept. For a key whose old and new values are a string, number, boolean or `null`, only the value text is replaced; a new key is appended before the closing brace with the file's indentation. The result is parsed and compared with the expected content before it is used. Otherwise (nested values, an unusual layout) the whole file is rewritten with `JSON.stringify`, using the indentation, line ending (CRLF or LF), trailing newline and BOM detected from the file.
-- Manual edits to `config.json` while the bot runs are kept on disk by the next save, but the cached object only sees the keys passed to `updateConfig()`.
+| `updateConfig` | `updateConfig(changes, meta?) => Promise<object>` | `changes` maps keys from `SETTINGS_KEYS` to a string or `null` (`MOD_ROLES`: an array of strings). `meta` is `{ actorId, actorTag, source }`; `actorId` defaults to `'system'`, `source` to `'command'`. Resolves with the stored document. Rejects on an unknown key or wrong type, at once when MongoDB is disconnected (no 10 s wait), or on a database error; the cached object is then unchanged. |
 
 ```js
 const { updateConfig } = require('../../utils/configStore');
 
 try {
-    await updateConfig({ TICKETS_CATEGORY_ID: category.id });
+    await updateConfig({ TICKETS_CATEGORY_ID: category.id }, { actorId: interaction.user.id, actorTag: interaction.user.tag, source: 'command' });
 } catch (err) {
-    console.error('No se pudo guardar config.json:', err);
+    console.error('No se pudo guardar TICKETS_CATEGORY_ID en MongoDB:', err);
     return interaction.reply({ content: '❌ No se pudo guardar la configuración.', flags: [64] });
 }
 ```
