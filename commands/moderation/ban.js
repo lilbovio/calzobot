@@ -1,7 +1,7 @@
 /**
  * @file /ban - Bans a member from the guild, permanently or for a set duration.
  *
- * Usage: /ban usuario:<user> [razon:<text>] [tiempo:<e.g. 10m, 1h, 2d>] [borrar_mensajes:<1-50>]
+ * Usage: /ban usuario:<user> [razon:<text>] [tiempo:<e.g. 10m, 1h, 2d>] [borrar_mensajes:<No borrar|Última hora|Últimas 24 horas|Últimos 7 días>]
  * Permission: Discord "Ban Members" (checked in execute and set as the default member permission).
  *             Unlike most moderation commands, MOD_ROLES from config.json is NOT checked here.
  *
@@ -9,23 +9,37 @@
  *  - Refuses self-bans and users who are not cached in the guild (member lookup uses the cache).
  *    In slash mode the target member is always cached (discord.js caches the resolved option member);
  *    in prefix mode only mentions are, so a raw ID of an offline member gives "Usuario no encontrado".
- *  - Validates the optional duration with the "ms" package.
- *  - Calls member.ban(); the reply embed is sent AFTER the ban.
- *  - Temporary bans schedule an unban with setTimeout. The timer lives only in memory:
- *    a bot restart cancels it and the user stays banned until unbanned manually.
- *  - The unban notice is posted to the log channel (see the note near the end).
+ *  - Validates the optional duration with the "ms" package: it must be a positive number of at most 365 days.
+ *  - Calls member.ban(). borrar_mensajes is a choice of seconds of history (0, 3600, 86400, 604800), passed as is.
+ *  - Temporary bans store their expiry in the TempBan collection AFTER the ban succeeds. The unban itself, and the
+ *    unban notice in LOG_CHANNEL_ID, are done by services/moderationScheduler.js, so they survive restarts.
+ *  - A permanent ban deletes any TempBan for the user, so a permanent ban is never lifted by the scheduler.
+ *  - The reply embed is sent after the ban.
  *
  * Errors: any thrown error is emitted on the client ("error" event) and the user gets a generic
  *         ephemeral message. Discord role-hierarchy failures end up here.
  */
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const ms = require('ms'); // Para manejar el tiempo en formato fácil (Ejemplo: "1h", "10m", "2d")
-const config = require('../../config.json');
+const TempBan = require('../../models/tempBanSchema');
+const { truncate } = require('../../utils/format');
+
+/* Longest allowed temporary ban: 365 days, in milliseconds. */
+const MAX_BAN_MS = 365 * 24 * 60 * 60 * 1000;
+
+/* Values of borrar_mensajes, in seconds of message history (Discord's deleteMessageSeconds), with their labels. */
+const BORRAR_LABELS = {
+    0: 'No borrar',
+    3600: 'Última hora',
+    86400: 'Últimas 24 horas',
+    604800: 'Últimos 7 días'
+};
 
 module.exports = {
     /**
      * Slash command definition: name, description, options and default member permission.
-     * Options: usuario (required user), razon (text), tiempo (duration string), borrar_mensajes (1-50).
+     * Options: usuario (required user), razon (text, max 500 characters), tiempo (duration string),
+     * borrar_mensajes (choice of history to delete).
      */
     data: new SlashCommandBuilder()
         .setName('ban')
@@ -37,16 +51,21 @@ module.exports = {
         .addStringOption(option =>
             option.setName('razon')
                 .setDescription('Razón del baneo.')
+                .setMaxLength(500)
                 .setRequired(false))
         .addStringOption(option =>
             option.setName('tiempo')
-                .setDescription('Tiempo del baneo (Ejemplo: 10m, 1h, 2d).')
+                .setDescription('Tiempo del baneo (Ejemplo: 10m, 1h, 2d). Máximo 365d.')
                 .setRequired(false))
         .addIntegerOption(option =>
             option.setName('borrar_mensajes')
-                .setDescription('Cantidad de mensajes a eliminar (máximo 50).')
-                .setMinValue(1)
-                .setMaxValue(50)
+                .setDescription('Historial del usuario a eliminar al banearlo.')
+                .addChoices(
+                    { name: 'No borrar', value: 0 },
+                    { name: 'Última hora', value: 3600 },
+                    { name: 'Últimas 24 horas', value: 86400 },
+                    { name: 'Últimos 7 días', value: 604800 }
+                )
                 .setRequired(false))
         .setDefaultMemberPermissions(PermissionFlagsBits.BanMembers),
 
@@ -66,7 +85,7 @@ module.exports = {
             const member = interaction.guild.members.cache.get(user.id);
             const reason = interaction.options.getString('razon') || 'No especificada';
             const timeInput = interaction.options.getString('tiempo');
-            const deleteMessages = interaction.options.getInteger('borrar_mensajes') || 0;
+            const deleteMessageSeconds = interaction.options.getInteger('borrar_mensajes') || 0;
 
             if (user.id === interaction.user.id) {
                 return interaction.reply({ content: "❌ No puedes banearte a ti mismo.", ephemeral: true });
@@ -74,62 +93,64 @@ module.exports = {
 
             if (!member) return interaction.reply({ content: '❌ Usuario no encontrado.', ephemeral: true });
 
+            /* Slash commands only accept the four choices; the prefix version (utils/interactionCompat.js) does not check integer choices. */
+            if (!(deleteMessageSeconds in BORRAR_LABELS)) {
+                return interaction.reply({ content: '❌ `borrar_mensajes` tiene que ser 0, 3600, 86400 o 604800.', ephemeral: true });
+            }
+
             // Convertir tiempo de baneo a milisegundos (si se especificó)
+            /*
+             * ms() understands strings such as "10m", "1h", "2d". Quirks: a bare number such as "10" is read as
+             * milliseconds; an unparseable string gives undefined; negative values are possible. Anything that is
+             * not a finite number above 0 is rejected here, before the ban.
+             */
             let banDuration = null;
             if (timeInput) {
-                /*
-                 * ms() understands strings such as "10m", "1h", "2d". Two quirks:
-                 *  - a bare number such as "10" is read as milliseconds;
-                 *  - an unparseable string returns undefined, which triggers the "Formato de tiempo inválido" reply.
-                 */
                 banDuration = ms(timeInput);
-                if (!banDuration) {
+                if (!Number.isFinite(banDuration) || banDuration <= 0) {
                     return interaction.reply({ content: '❌ Formato de tiempo inválido. Usa ejemplos como `10m`, `1h`, `2d`.', ephemeral: true });
+                }
+                if (banDuration > MAX_BAN_MS) {
+                    return interaction.reply({ content: '❌ La duración máxima de un baneo temporal es de 365 días.', ephemeral: true });
                 }
             }
 
-            // Ejecutar el baneo con la cantidad de mensajes a eliminar
-            /*
-             * NOTE: borrar_mensajes is a message count in the option description, but it is multiplied by 60
-             * and passed as deleteMessageSeconds (Discord expects seconds of history, max 604800 = 7 days).
-             * So this deletes roughly the last N minutes of messages, not N messages. Behavior kept as-is.
-             */
-            await member.ban({ reason, deleteMessageSeconds: deleteMessages * 60 });
+            // Ejecutar el baneo con el historial a eliminar (en segundos, valor directo de la opción)
+            await member.ban({ reason, deleteMessageSeconds });
+
+            /* The ban is already done, so a database failure here gets its own warning instead of the generic error. */
+            const guildId = interaction.guild.id;
+            let tempBanWarning = null;
+            try {
+                if (banDuration) {
+                    /* Upsert: a new temporary ban replaces the expiry of an older one for the same user. */
+                    await TempBan.findOneAndUpdate(
+                        { guildId, userId: user.id },
+                        { $set: { expiresAt: new Date(Date.now() + banDuration), reason, moderatorId: interaction.user.id } },
+                        { upsert: true }
+                    );
+                } else {
+                    /* Permanent ban: drop any temporary ban so the scheduler does not lift it. */
+                    await TempBan.deleteOne({ guildId, userId: user.id });
+                }
+            } catch (err) {
+                interaction.client.emit("error", err);
+                tempBanWarning = banDuration
+                    ? '⚠️ El usuario fue baneado, pero no se pudo programar el desbaneo automático. Desbanéalo manualmente cuando termine el tiempo.'
+                    : '⚠️ El usuario fue baneado, pero no se pudo borrar un baneo temporal anterior: el bot podría desbanearlo automáticamente. Revisa la colección TempBan.';
+            }
 
             const embed = new EmbedBuilder()
                 .setColor(0xff0000)
                 .setTitle('🔨 Usuario Baneado')
-                .setDescription(`🔹 **Usuario:** <@${user.id}>\n🔹 **Razón:** ${reason}\n🔹 **Duración:** ${banDuration ? timeInput : "Permanente"}\n🔹 **Mensajes eliminados:** ${deleteMessages}`)
+                .setDescription(`🔹 **Usuario:** <@${user.id}>\n🔹 **Razón:** ${truncate(reason, 1024)}\n🔹 **Duración:** ${banDuration ? timeInput : "Permanente"}\n🔹 **Historial eliminado:** ${BORRAR_LABELS[deleteMessageSeconds]}`)
                 .setFooter({ text: 'El usuario ha sido baneado del servidor.' });
 
-            interaction.reply({ embeds: [embed] });
-
-            // Si hay una duración de baneo, programamos el desbaneo automático
-            /*
-             * Temporary ban: schedule the unban in memory. setTimeout cannot exceed 2^31-1 ms (about 24.8 days);
-             * a longer duration fires immediately. Also lost on restart.
-             */
-            if (banDuration) {
-                setTimeout(async () => {
-                    await interaction.guild.members.unban(user.id, 'Baneo temporal expirado.');
-                    const unbanEmbed = new EmbedBuilder()
-                        .setColor(0x00ff00)
-                        .setTitle('🔓 Usuario Desbaneado')
-                        .setDescription(`🔹 **Usuario:** <@${user.id}>\n🔹 **Motivo:** Baneo temporal expirado.`)
-                        .setFooter({ text: 'El usuario ha sido desbaneado automáticamente.' });
-
-                    /*
-                     * BUG: config.json has no "logChannelId" key (the real key is LOG_CHANNEL_ID), so this lookup
-                     * is undefined and the unban notice is never posted. See the docs "Missing / issues" section.
-                     */
-                    const logChannel = interaction.guild.channels.cache.get(config.logChannelId);
-                    if (logChannel) logChannel.send({ embeds: [unbanEmbed] });
-                }, banDuration);
-            }
+            interaction.reply({ content: tempBanWarning ?? undefined, embeds: [embed] }).catch(console.error);
 
         } catch (error) {
             interaction.client.emit("error", error);
-            interaction.reply({ content: "⚠️ Ha ocurrido un error, los administradores han sido notificados.", ephemeral: true });
+            interaction.reply({ content: "⚠️ Ha ocurrido un error, los administradores han sido notificados.", ephemeral: true }).catch(console.error);
         }
     }
 };

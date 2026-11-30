@@ -1,21 +1,21 @@
 /**
- * @file /free - Releases a jailed user before their jail timer expires.
+ * @file /free - Releases a jailed user before their jail time expires.
  *
  * Usage: /free usuario:<user>
  * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff).
  *
  * Behavior:
- *  - Deletes the user's Jail record (findOneAndDelete) and restores the roles saved in rolesPrevios.
- *  - Sends a DM to the user (failures are ignored) and posts an embed to LOG_CHANNEL_ID.
- *  - Does not touch the in-memory setTimeout created by /jail; that timer later finds no record
- *    and does nothing, unless the user was jailed again in the meantime: then it deletes the new
- *    record and releases the user early.
+ *  - Reads the user's Jail record and releases them through services/moderationScheduler.js releaseJail(),
+ *    the same routine the scheduler uses. That routine restores the roles, deletes the record only after the
+ *    restore succeeds, DMs the user and posts to LOG_CHANNEL_ID.
+ *  - If the member has left the guild, the record is removed and nothing is restored.
+ *  - If the roles cannot be restored, the record is kept and the moderator is told to check the bot's role position.
  *
  * Note: imports SlashCommandBuilder from "@discordjs/builders" (other commands use "discord.js").
  */
 const { SlashCommandBuilder, EmbedBuilder } = require('@discordjs/builders');
 const JailSchema = require('../../models/jailSchema');
-const config = require('../../config.json');
+const scheduler = require('../../services/moderationScheduler');
 const { isStaff } = require('../../utils/permissions');
 
 module.exports = {
@@ -33,7 +33,7 @@ module.exports = {
     /**
      * Executes /free.
      * @param {import('discord.js').ChatInputCommandInteraction} interaction - The invoking interaction.
-     * @returns {Promise<void>} Resolves after replying. Errors are not caught here and propagate.
+     * @returns {Promise<void>} Resolves after replying. Errors from the database or Discord propagate.
      */
     async execute(interaction) {
         if (!isStaff(interaction)) {
@@ -41,38 +41,36 @@ module.exports = {
         }
 
         const user = interaction.options.getUser('usuario');
-        const member = interaction.guild.members.cache.get(user.id);
-        /*
-         * Deletes the Jail record. This happens BEFORE roles are restored, so if the role update fails the
-         * record is already gone and the user stays with the jail role. No error handling here.
-         */
-        const jailData = await JailSchema.findOneAndDelete({ userId: user.id, guildId: interaction.guild.id });
+        const record = await JailSchema.findOne({ userId: user.id, guildId: interaction.guild.id });
 
-        if (!jailData) {
+        if (!record) {
             return interaction.reply({ content: '❌ Este usuario no está en Jail.', ephemeral: true });
         }
 
-        /*
-         * Roles are restored only if the member is in the cache. If not, the record is deleted but the roles
-         * are not restored (the user keeps only the jail role). See the docs "Missing / issues" section.
-         */
-        if (member) {
-            /* Replaces the current roles with the snapshot taken by /jail (may include @everyone). */
-            await member.roles.set(jailData.rolesPrevios);
-            await user.send('🔔 Has sido liberado de Jail antes de tiempo.')
-                .catch(() => console.log('No se pudo enviar DM al usuario.'));
+        const result = await scheduler.releaseJail(interaction.guild, record, { reason: 'manual' });
+
+        if (result === 'failed') {
+            return interaction.reply({
+                content: '❌ No pude restaurar los roles del usuario. Revisa que el rol del bot esté por encima de los roles del usuario. El usuario sigue en Jail.',
+                ephemeral: true
+            });
+        }
+
+        if (result === 'left') {
+            return interaction.reply({
+                content: '⚠️ El usuario ya no está en el servidor. Se eliminó su registro de Jail.',
+                ephemeral: true
+            });
         }
 
         // Embed de liberación
+        /* Same wording as the log embed that releaseJail() posts to LOG_CHANNEL_ID. */
         const embed = new EmbedBuilder()
             .setColor(0x00ff00)
             .setTitle('✅ Usuario liberado de Jail')
             .setDescription(`🔹 **Usuario:** <@${user.id}>\n🔹 **Liberado antes de tiempo.**`)
             .setFooter({ text: 'Acción manual realizada por un moderador.' });
 
-        interaction.reply({ embeds: [embed] });
-
-        const logChannel = interaction.guild.channels.cache.get(config.LOG_CHANNEL_ID);
-        if (logChannel) logChannel.send({ embeds: [embed] });
+        interaction.reply({ embeds: [embed] }).catch(console.error);
     }
 };

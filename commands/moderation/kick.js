@@ -1,7 +1,7 @@
 /**
  * @file /kick - Removes a member from the guild (they can rejoin).
  *
- * Usage: /kick usuario:<user> [razon:<text>] [borrar_mensajes:<1-50>]
+ * Usage: /kick usuario:<user> [razon:<text>, max 500 characters] [borrar_mensajes:<1-50>]
  * Permission: Discord "Kick Members" (checked in execute and set as the default member permission).
  *             MOD_ROLES from config.json is NOT checked.
  *
@@ -13,6 +13,7 @@
  * Errors: caught; the client "error" event is emitted and the user gets a generic ephemeral reply.
  */
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
+const { truncate } = require('../../utils/format');
 
 module.exports = {
     /**
@@ -28,6 +29,7 @@ module.exports = {
         .addStringOption(option =>
             option.setName('razon')
                 .setDescription('Razón de la expulsión.')
+                .setMaxLength(500)
                 .setRequired(false))
         .addIntegerOption(option =>
             option.setName('borrar_mensajes')
@@ -79,14 +81,14 @@ module.exports = {
             const embed = new EmbedBuilder()
                 .setColor(0xffa500)
                 .setTitle('🚪 Usuario Expulsado')
-                .setDescription(`🔹 **Usuario:** <@${user.id}>\n🔹 **Razón:** ${reason}\n🔹 **Mensajes eliminados:** ${deleteMessages}`)
+                .setDescription(`🔹 **Usuario:** <@${user.id}>\n🔹 **Razón:** ${truncate(reason, 1024)}\n🔹 **Mensajes eliminados:** ${deleteMessages}`)
                 .setFooter({ text: 'El usuario ha sido expulsado del servidor.' });
 
-            interaction.reply({ embeds: [embed] });
+            interaction.reply({ embeds: [embed] }).catch(console.error);
 
         } catch (error) {
             interaction.client.emit("error", error);
-            interaction.reply({ content: "⚠️ Ha ocurrido un error, los administradores han sido notificados.", ephemeral: true });
+            interaction.reply({ content: "⚠️ Ha ocurrido un error, los administradores han sido notificados.", ephemeral: true }).catch(console.error);
         }
     }
 };

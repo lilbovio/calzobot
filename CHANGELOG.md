@@ -24,11 +24,32 @@ Write each entry for a person on the team, not for git: say what changed for use
 ### Added
 
 - `.env.example` with the three required variables, for new developers.
+- Persisted moderation scheduler (`services/moderationScheduler.js`, started by `events/moderationScheduler.js` when the bot is ready). Once a minute it releases jails whose `liberacion` has passed and lifts temporary bans whose `expiresAt` has passed, so both survive restarts. Temporary bans are stored in the new `TempBan` collection (`models/tempBanSchema.js`). See C4.
+- A `process.on('unhandledRejection')` logger in `index.js`, so a failed Discord call that nobody awaited is logged instead of stopping the bot (H1).
+- `MONGO_DNS_SERVERS` (optional, comma-separated IPs) sets the DNS servers used for the MongoDB `mongodb+srv://` lookup, for networks whose router DNS refuses SRV queries. See `docs/configuration.md`.
 
 ### Changed
 
 - Rewrote `README.md` as an onboarding guide for new developers: test vs production bot rules, setup, project structure, documentation index, workflow (branch → CHANGELOG → `npm run ci` → PR) and CI.
 - `docs/configuration.md`: local setup now uses `.env.example` and `npm start`.
+- `/jail` and `/ban tiempo` accept at most 365 days; `/jail 0m` and zero or negative ban durations are rejected (C5).
+- `/ban borrar_mensajes` is now a choice of history to delete: none, last hour, last 24 hours, last 7 days (H3). The prefix version accepts the same values in seconds (0, 3600, 86400, 604800).
+- If `/ban` bans the user but cannot save (or clear) the temporary-ban record, the reply now says so, so the moderator can unban by hand instead of the ban silently becoming permanent.
+- `razon` on `/jail`, `/ban`, `/kick` and `/warn` is limited to 500 characters, and embeds truncate longer reasons. `/seewarns` shows at most 24 warnings and an "…y N más" line when the list does not fit in one embed (H11).
+- `/jail` checks the input and builds the reply before changing roles or the database, and undoes the database change if the role change fails.
+- Ticket creation (`events/selectMenuInteraction.js`) defers the reply first, so slow channel creation no longer times out, and failures are reported to the user. Ticket buttons report errors instead of failing silently.
+- `/say`, `/report` and `/set_tickets_config` only confirm after the message or panel was actually sent.
+- A failed `client.login()` at startup (for example an invalid token) now exits with code 1, so a process manager restarts the bot. A failed MongoDB connection is still only logged (H12).
+- `ms` is now declared in `package.json` (it was used by `/ban` but only installed as a dependency of other packages).
+
+### Fixed
+
+- Re-jailing someone who is already jailed keeps their original saved roles and only updates the release time and reason. If staff had given the roles back by hand, the jail roles are applied again. Before, the original roles were lost and the old timer released the user early (C3).
+- Jail releases and temporary bans are no longer lost on restart, and durations over about 24.8 days no longer end immediately (C4, C5).
+- `/free` and automatic releases restore the roles before deleting the jail record, so a failed restore is retried instead of losing the saved roles. Saved roles that were deleted or that the bot cannot assign are skipped (C6).
+- The unban notice for expired temporary bans is posted to `LOG_CHANNEL_ID` again (H2).
+- Discord calls in `index.js`, `events/errorCreate.js`, `events/guildMemberAdd.js`, `events/interactionCreate.js`, the ticket events and the moderation commands are awaited or caught, so a closed DM, deleted channel or missing permission no longer crashes the bot (H1).
+- A failed `mongodb+srv://` lookup (`querySrv` error) now logs a hint pointing to `MONGO_DNS_SERVERS` and `docs/configuration.md`.
 
 ### Security
 
@@ -38,6 +59,12 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Prefix commands (`<prefix>command`) now apply each command's default member permissions, as slash commands already did.
 - `/say` only lets callers with Mention Everyone ping `@everyone`, `@here` and roles through the bot. Other staff get user mentions only.
 - Moderation commands use one staff check (`isStaff`, owner included). The `/warn` and `/removewarn` denials are now ephemeral. `/seejail` checks before deferring, so a non-staff member gets the denial instead of an error (slash only; prefix `/seejail` still fails, see H7).
+
+### Deploy notes
+
+- Temporary bans made before this deploy have no `TempBan` record and will not be lifted automatically. Unban them by hand.
+- Jails made before this deploy are released by the scheduler on its first pass if their time has already passed.
+- `/jail`, `/ban`, `/kick` and `/warn` options changed. `index.js` re-registers the slash commands in `GUILD_ID` on every start, so no manual step is needed.
 
 ## 2026-11-29
 

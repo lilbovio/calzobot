@@ -52,7 +52,7 @@ module.exports = {
 
         // 🔹 Calcular tiempo restante
         /*
-         * If the time is up but the record still exists, the release timer has not run yet (or was lost on restart).
+         * If the time is up but the record still exists, the scheduler has not run yet (it checks once a minute) or the release failed and is being retried.
          */
         const msRestantes = jailData.liberacion - Date.now();
         let tiempoFormateado = '';

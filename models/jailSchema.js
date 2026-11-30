@@ -1,7 +1,8 @@
 /**
  * @file Mongoose model "Jail" (MongoDB collection, default pluralization: "jails").
  * One document represents an active jail sentence for one user in one guild. The document is
- * DELETED when the user is released (by /free or the release timer), so it is not a history log.
+ * DELETED when the user is released (by /free or services/moderationScheduler.js once liberacion has passed),
+ * so it is not a history log.
  *
  * Fields:
  * | Field          | Type     | Required | Default               | Meaning                                                    |
@@ -14,7 +15,8 @@
  * | activo         | Boolean  | no       | true                  | Declared but NEVER read or written anywhere (unused).      |
  * | timesJailed    | Number   | no       | 1                     | Incremented on every re-jail while a record exists.        |
  *
- * No indexes are declared beyond the default _id; lookups are by userId + guildId.
+ * Indexes: the default _id, plus an index on liberacion for the scheduler's "due" query. Lookups by
+ * userId + guildId are not indexed (the collection is small).
  */
 const mongoose = require('mongoose');
 
@@ -28,5 +30,8 @@ const jailSchema = new mongoose.Schema({
     activo: { type: Boolean, default: true },
     timesJailed: { type: Number, default: 1 } // Nuevo campo para contar los jail
 });
+
+/* Queried every minute by services/moderationScheduler.js (liberacion <= now). */
+jailSchema.index({ liberacion: 1 });
 
 module.exports = mongoose.model('Jail', jailSchema);

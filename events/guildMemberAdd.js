@@ -19,7 +19,7 @@ module.exports = {
      *
      * @param {import('discord.js').GuildMember} member - The member who joined.
      * @param {import('discord.js').Client} client - The bot client (not used directly).
-     * @returns {Promise<void>} Resolves after the send is started. Database errors are not caught.
+     * @returns {Promise<void>} Resolves after the send is started. Database errors are not caught; a failed send is logged.
      */
     async execute(member, client) {
         /* Database read with no try/catch. It is awaited, so a failure rejects the listener's promise and discord.js
@@ -45,8 +45,7 @@ module.exports = {
             embed.setThumbnail(member.user.displayAvatarURL({ dynamic: true }));
         }
 
-        /* Not awaited and has no catch. The mention is also sent as plain content so the
-           new member gets a ping. */
-        welcomeChannel.send({ content: `<@${member.id}>`, embeds: [embed] });
+        /* Not awaited. The mention is also sent as plain content so the new member gets a ping. A failed send is logged by the catch. */
+        welcomeChannel.send({ content: `<@${member.id}>`, embeds: [embed] }).catch(console.error);
     }
 };

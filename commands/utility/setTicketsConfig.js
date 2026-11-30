@@ -47,7 +47,7 @@ module.exports = {
      *
      * @param {import('discord.js').ChatInputCommandInteraction} interaction The slash interaction, or the compatibility object in prefix mode.
      * @returns {Promise<void>} Resolves after the confirmation reply.
-     * @throws {Error} If the reply fails. Config write errors are only logged, and the panel send is not awaited.
+     * @throws {Error} If the panel send or the reply fails. Config write errors are only logged.
      */
     /**
     * @param {import('discord.js').CommandInteraction} interaction
@@ -155,8 +155,8 @@ module.exports = {
         const row = new ActionRowBuilder()
 			.addComponents(selectComponent);
 
-        /* Not awaited and has no catch. A failure becomes an unhandled rejection, and the reply below still reports success. */
-        channel.send({
+        /* Awaited before the confirmation, so a failed send is not reported as success. The error reaches events/interactionCreate.js. */
+        await channel.send({
             embeds: [ embed ],
             components: [ row ]
         });

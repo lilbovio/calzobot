@@ -1,6 +1,5 @@
 /**
- * @file /jail - Sends a member to "Jail": strips their roles, gives the jail role, and schedules
- * an automatic release.
+ * @file /jail - Sends a member to "Jail": strips their roles, gives the jail role, and records the release time.
  *
  * Usage: /jail usuario:<user> tiempo:<Xd|Xh|Xm> [razon:<text>]
  * Permission: staff (isStaff: the owner or a MOD_ROLES role, checked in execute) AND Discord "Moderate Members"
@@ -8,25 +7,30 @@
  *             utils/interactionCompat.js for prefix commands). The command does not verify role hierarchy.
  *
  * How the jail system works (end to end):
- *  1. Snapshot the member's current role IDs into rolesPrevios (saved to MongoDB, model "Jail").
- *  2. Replace all roles with [JAIL_ROLE_ID] (+ the hardcoded persistent role if the member has it).
- *  3. Create a Jail record, or update the existing one (timesJailed += 1, new liberacion).
- *  4. Reply with an embed and start an in-memory setTimeout for tiempoMs.
- *  5. When the timer fires: delete the Jail record, restore rolesPrevios (only if the member is
- *     still cached), post to LOG_CHANNEL_ID and DM the user.
- *  6. /free performs the same restore early. /seejail and /jailhistory read the record.
+ *  1. A NEW jail: snapshot the member's current role IDs into rolesPrevios (saved to MongoDB, model "Jail").
+ *  2. Validate the input and build the reply embed. Nothing is changed yet.
+ *  3. Save the Jail record first, then replace the roles with [JAIL_ROLE_ID] (+ the hardcoded persistent role if
+ *     the member has it). If the role change fails, the record change is undone and the user gets an error.
+ *  4. An EXISTING jail (re-jailed while still jailed): rolesPrevios is kept (it holds the ORIGINAL roles). Only
+ *     liberacion, razon and timesJailed change, and the jail roles are set again if the jail role is missing or
+ *     other (non-managed) roles were given back by hand.
+ *  5. Reply with the embed. No timer is created.
+ *  6. The release is done by services/moderationScheduler.js once liberacion has passed (it survives restarts).
+ *     /free releases early through the same releaseJail() routine. /seejail and /jailhistory read the record.
  *
- * Durations: the regex accepts only integer + d|h|m. No upper bound is enforced.
- * Persistence: the release timer is NOT restored after a bot restart. Users stay jailed until
- *              someone runs /free (see the docs "Missing / issues" section).
+ * Durations: the regex accepts only integer + d|h|m. 0 is rejected and the maximum is 365 days.
  */
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const Jail = require('../../models/jailSchema');
 const { isStaff } = require('../../utils/permissions');
+const { truncate } = require('../../utils/format');
+
+/* Longest allowed sentence: 365 days, in milliseconds. */
+const MAX_JAIL_MS = 365 * 24 * 60 * 60 * 1000;
 
 module.exports = {
     /**
-     * Slash command definition: usuario (required), tiempo (required, e.g. 1d / 5h / 30m), razon (optional).
+     * Slash command definition: usuario (required), tiempo (required, e.g. 1d / 5h / 30m), razon (optional, max 500 characters).
      */
     data: new SlashCommandBuilder()
         .setName('jail')
@@ -37,19 +41,20 @@ module.exports = {
                 .setRequired(true))
         .addStringOption(option =>
             option.setName('tiempo')
-                .setDescription('Tiempo en Jail (Ej: 1d, 5h, 30m).')
+                .setDescription('Tiempo en Jail (Ej: 1d, 5h, 30m). Máximo 365d.')
                 .setRequired(true))
         .addStringOption(option =>
             option.setName('razon')
                 .setDescription('Razón del castigo.')
+                .setMaxLength(500)
                 .setRequired(false))
         .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers),
 
     /**
-     * Executes /jail.
+     * Executes /jail. Input is validated and the reply is built before any role or database change.
      * @param {import('discord.js').ChatInputCommandInteraction} interaction - The invoking interaction.
-     * @returns {Promise<void>} Resolves after the reply and the release timer are scheduled.
-     * @throws {Error} Discord/Mongo errors from roles.set or the DB calls are not caught and propagate.
+     * @returns {Promise<void>} Resolves after the reply is sent. Failures while changing roles are answered with an
+     *          ephemeral error and the database change is rolled back.
      */
     async execute(interaction) {
         /* Checked before any database access or role change. Moderate Members alone is not enough: the caller must also be staff (owner or MOD_ROLES). */
@@ -77,7 +82,7 @@ module.exports = {
 
         // 🔹 Convertir el tiempo ingresado a milisegundos
         /*
-         * Accepts only integer followed by d (days), h (hours) or m (minutes). "0m" gives an immediate release.
+         * Accepts only integer followed by d (days), h (hours) or m (minutes). "0m" and "0d" are rejected.
          */
         const tiempoMatch = tiempoStr.match(/^(\d+)([dhm])$/);
         if (!tiempoMatch) {
@@ -92,102 +97,100 @@ module.exports = {
             case 'm': tiempoMs = cantidad * 60 * 1000; break;
         }
 
-        // Guardar roles previos antes de quitar
-        /*
-         * Snapshot of ALL current roles, including @everyone (whose ID equals the guild ID). Taken before the
-         * change. If the member is already jailed, this snapshot is the jail state, not the original roles.
-         */
-        const rolesPrevios = member.roles.cache.map(role => role.id);
-        /* Leftover debug log of the role snapshot. */
-        console.log(rolesPrevios);
-
-        // 🔹 Mantener el rol persistente si lo tiene
-        /*
-         * Every other role is removed, including managed roles (bots, boosters) that Discord will not let
-         * the bot change, which makes roles.set fail.
-         */
-        const nuevosRoles = member.roles.cache.has(ROLE_PERSISTENTE)
-            ? [jailRoleId, ROLE_PERSISTENTE]
-            : [jailRoleId];
-
-        /*
-         * Fails if the bot's highest role is below the member's highest role (no check is done here).
-         */
-        await member.roles.set(nuevosRoles);
-
-        // 🔹 Guardar o actualizar Jail en la base de datos
-        /*
-         * If a record already exists (re-jailed while still jailed, or the earlier timer has not fired):
-         * rolesPrevios is OVERWRITTEN, so the original roles are lost; liberacion is reset; timesJailed is
-         * incremented. The earlier setTimeout is NOT cancelled and will release the user at its own time.
-         */
-        const existingJail = await Jail.findOne({ userId: user.id, guildId: interaction.guild.id });
-        if (existingJail) {
-            existingJail.rolesPrevios = rolesPrevios;
-            existingJail.razon = razon;
-            existingJail.liberacion = Date.now() + tiempoMs;
-            existingJail.timesJailed += 1;
-            await existingJail.save();
-        } else {
-            await Jail.create({
-                userId: user.id,
-                guildId: interaction.guild.id,
-                rolesPrevios: rolesPrevios,
-                razon: razon,
-                liberacion: Date.now() + tiempoMs,
-                timesJailed: 1
-            });
+        if (cantidad === 0) {
+            return interaction.reply({ content: '❌ La duración debe ser mayor que 0.', ephemeral: true });
         }
 
-        // Crear Embed
+        if (tiempoMs > MAX_JAIL_MS) {
+            return interaction.reply({ content: '❌ La duración máxima en Jail es de 365 días.', ephemeral: true });
+        }
+
+        const liberacion = new Date(Date.now() + tiempoMs);
+
+        /* Reply is built now, so a bad value cannot fail after the roles or the record were changed. */
+        const existingJail = await Jail.findOne({ userId: user.id, guildId: interaction.guild.id });
+
         const embed = new EmbedBuilder()
         .setColor(0xff0000)
-        .setTitle('🚨 Usuario enviado a Jail 🚨')
+        .setTitle(existingJail ? '🚨 Condena de Jail actualizada 🚨' : '🚨 Usuario enviado a Jail 🚨')
         .setThumbnail(user.displayAvatarURL({ dynamic: true }))
         .setDescription(`🔹 **Usuario:** <@${user.id}>`)
         .addFields(
             { name: '👮 Moderador', value: `<@${interaction.user.id}>`, inline: true },
             { name: `⏰ **Tiempo:**`, value: `${cantidad}${tiempoMatch[2]}`, inline: true},
-            { name: `📌 **Razon**`, value: `${razon}`, inline: true},
-            { name: '📅 **Fecha de liberación**', value: `<t:${Math.floor((Date.now() + tiempoMs) / 1000)}:R>` },
+            { name: `📌 **Razon**`, value: truncate(razon, 1024), inline: true},
+            { name: '📅 **Fecha de liberación**', value: `<t:${Math.floor(liberacion.getTime() / 1000)}:R>` },
         )
         .setFooter({ text: 'El usuario será liberado automáticamente al finalizar el tiempo.' });
 
-        interaction.reply({ embeds: [embed] });
+        /* Updating a jail that already exists: keep the original rolesPrevios and change only the release data. */
+        if (existingJail) {
+            const previo = {
+                liberacion: existingJail.liberacion,
+                razon: existingJail.razon,
+                timesJailed: existingJail.timesJailed
+            };
 
-        // Configurar la liberación
-        /*
-         * Release timer (in memory only). The callback does not know which jail session created it.
-         * Whichever timer fires first deletes whatever record exists. Durations above about 24.8 days
-         * overflow setTimeout and fire immediately.
-         */
-        setTimeout(async () => {
-            const jailData = await Jail.findOneAndDelete({ userId: user.id, guildId: interaction.guild.id });
+            existingJail.liberacion = liberacion;
+            existingJail.razon = razon;
+            existingJail.timesJailed += 1;
+            await existingJail.save();
 
-            if (jailData) {
-                const usuario = interaction.guild.members.cache.get(user.id);
-                /*
-                 * Roles are restored only if the member is in the cache. Otherwise the record is already deleted and
-                 * the roles are never restored.
-                 */
-                if (usuario) {
-                    await usuario.roles.set(jailData.rolesPrevios);
-                    const freeEmbed = new EmbedBuilder()
-                        .setColor(0x00ff00)
-                        .setTitle('✅ Usuario liberado de Jail')
-                        .setDescription(`🔹 **Usuario:** <@${user.id}>\n🔹 **Motivo del castigo:** ${razon}`)
-                        .setFooter({ text: 'Liberación automática completada.' });
+            /*
+             * Re-apply the jail state if it was undone by hand (jail role missing, or other non-managed roles given
+             * back). rolesPrevios is not touched, so the release still restores the ORIGINAL roles.
+             */
+            const estadoJail = member.roles.cache.has(ROLE_PERSISTENTE) ? [jailRoleId, ROLE_PERSISTENTE] : [jailRoleId];
+            const fueraDeJail = member.roles.cache.some(r => r.id !== interaction.guild.id && !r.managed && !estadoJail.includes(r.id));
 
-                    const logChannel = interaction.guild.channels.cache.get(require('../../config.json').LOG_CHANNEL_ID);
-                    if (logChannel) logChannel.send({ embeds: [freeEmbed] });
-
-                    /*
-                     * DM is not awaited and has no catch. If the user has DMs closed this produces an unhandled rejection,
-                     * which terminates the process on Node 15+ (the bot runs on Node 24).
-                     */
-                    usuario.send(`🔔 Has sido liberado de Jail en ${interaction.guild.name}.`);
+            try {
+                if (fueraDeJail || !member.roles.cache.has(jailRoleId)) {
+                    await member.roles.set(estadoJail);
                 }
+            } catch (err) {
+                /* Roll back so the stored sentence matches what the member has. */
+                existingJail.liberacion = previo.liberacion;
+                existingJail.razon = previo.razon;
+                existingJail.timesJailed = previo.timesJailed;
+                await existingJail.save().catch(console.error);
+                console.error('No se pudo asignar el rol de Jail:', err);
+                return interaction.reply({ content: '❌ No pude asignar el rol de Jail. Revisa que el rol del bot esté por encima del rol de jail.', ephemeral: true });
             }
-        }, tiempoMs);
+        } else {
+            /* Snapshot of ALL current roles, including @everyone (whose ID equals the guild ID). Taken before the change. */
+            const rolesPrevios = member.roles.cache.map(role => role.id);
+            /* Leftover debug log of the role snapshot. */
+            console.log(rolesPrevios);
+
+            // 🔹 Mantener el rol persistente si lo tiene
+            /*
+             * Every other role is removed, including managed roles (bots, boosters) that Discord will not let
+             * the bot change, which makes roles.set fail.
+             */
+            const nuevosRoles = member.roles.cache.has(ROLE_PERSISTENTE)
+                ? [jailRoleId, ROLE_PERSISTENTE]
+                : [jailRoleId];
+
+            const registro = await Jail.create({
+                userId: user.id,
+                guildId: interaction.guild.id,
+                rolesPrevios: rolesPrevios,
+                razon: razon,
+                liberacion: liberacion,
+                timesJailed: 1
+            });
+
+            try {
+                /* Fails if the bot's highest role is below the member's highest role. */
+                await member.roles.set(nuevosRoles);
+            } catch (err) {
+                /* The record is removed again, so the user is not left with a jail record and no jail roles. */
+                await Jail.deleteOne({ _id: registro._id }).catch(console.error);
+                console.error('No se pudieron cambiar los roles para Jail:', err);
+                return interaction.reply({ content: '❌ No pude asignar los roles de Jail. Revisa que el rol del bot esté por encima de los roles del usuario.', ephemeral: true });
+            }
+        }
+
+        interaction.reply({ embeds: [embed] }).catch(console.error);
     }
 };

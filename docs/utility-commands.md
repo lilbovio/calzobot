@@ -82,7 +82,7 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **Behavior:**
   1. Looks up a hardcoded channel ID in the guild's channel cache. If it is missing, it replies "Canal de reportes no encontrado."
   2. Sends an embed titled "Nuevo Reporte" with the reporter's tag, the reporter's user ID and the reason. The message also mentions a hardcoded staff user.
-  3. Replies "✅ Reporte enviado correctamente." publicly.
+  3. Replies "✅ Reporte enviado correctamente." publicly, only after the report was sent. If the send fails, the error reaches the command error handler and the member gets a generic error instead.
 - **DB effects:** none.
 - **Configuration note:** the channel ID and the mentioned user ID are hardcoded (`<REPORT_CHANNEL_ID>` and `<STAFF_USER_ID>` in the code). `REPORT_CHANNEL_ID` in `config.json` is not read. The two channel IDs are different. See ISSUES.
 - **Example:** `/report razon:Usuario spameando en #general`.
@@ -96,8 +96,8 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **Behavior:**
   1. Rejects non-staff callers (ephemeral message).
   2. Rejects channels where the bot cannot send (`isSendable()` is false).
-  3. Sends `mensaje` to the channel, with `allowedMentions` set by the caller's permissions. The send is not awaited.
-  4. Replies ephemerally: "Mensaje enviado en #channel".
+  3. Sends `mensaje` to the channel, with `allowedMentions` set by the caller's permissions, and waits for the send.
+  4. Replies ephemerally: "Mensaje enviado en #channel", only if the send succeeded. A failed send gets the generic error reply.
 - **DB effects:** none. No audit record is written.
 - **Related events:** none. The message posted by the bot is seen by `events/auditored/messageCreate.js` like any other bot message, but bot messages are skipped there.
 - **Mentions:** only a caller with Mention Everyone gets `everyone`, `roles` and `users` parsed. Other staff get `users` only, so `@everyone` and `@here` do not ping. The bot still posts in any channel it can reach, and nothing is logged.
@@ -134,7 +134,7 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
      | Bugs y fallos | `ticket_bug` | TP_BugHunterLvl2 |
      | Soporte de apelación | `ticket_appeal` | STAFF_retirado |
 
-  4. Replies "🏓 Configuración actualizada!" and logs the action to the console.
+  4. Replies "🏓 Configuración actualizada!" and logs the action to the console, only after the panel was posted. If posting fails, the caller gets the generic error reply (the category change in step 2 has already happened).
 - **DB effects:** none.
 - **Related events:** see the ticket system section.
 
@@ -203,6 +203,7 @@ The ticket system is split across four files:
    - searches the guild channels for an existing channel whose name contains `<type>-<username>`. If one is found, it replies with a link to that channel and creates nothing;
    - creates the text channel `ticket-<type>-<username>` in `TICKETS_CATEGORY_ID`. Staff roles and the member get view, send and history permissions. `@everyone` is denied `ViewChannel`;
    - replies ephemerally with a link to the channel, then posts an embed with two buttons: "Reclamar ticket" (`ticket_claim`) and "Cerrar" (`ticket_close`).
+   The interaction is deferred (ephemeral) first, so a slow channel creation does not hit Discord's 3-second limit; all answers are edits of that deferred reply. If creation fails, the member gets "Ocurrió un error al crear tu ticket, alerta a un administrador."
 3. Buttons in the ticket:
    - **Cerrar** (`ticket_close`) asks for confirmation (`ticket_closeConfirm` deletes the channel; `ticket_closeCancel` deletes the confirmation message).
    - **Reclamar ticket** (`ticket_claim`) is staff only (a `MOD_ROLES` role). Precisely (verified against discord.js `PermissionOverwriteManager.edit`, which merges into the existing overwrite):
@@ -215,6 +216,7 @@ The ticket system is split across four files:
 
 - The duplicate check matches by substring of the channel name and runs across the whole guild (cache only), not only the ticket category. The created name is `ticket-<type>-<username>`; the check lowercases the cached channel name and the username before comparing. Current Discord usernames are already lowercase `a-z 0-9 _ .`, so the match normally works, but a short username is a substring of longer ones (`ana` matches `ticket-doubt-anabel` and is refused). Needs runtime check: whether Discord's channel-name normalization changes `.` or legacy (non-migrated) usernames, which would make the user's own ticket undetectable and allow duplicates.
 - Ticket channels are deleted without a transcript.
+- Button errors (missing permission, deleted channel, expired interaction) are logged and answered with an ephemeral error message.
 
 ## Reports
 
@@ -291,15 +293,15 @@ Found while reading. Nothing was changed.
 1. `commands/utility/setTicketsConfig.js:37` writes to `'../../config.json'`, which Node resolves against `process.cwd()`, not against the file. When the bot is started with `node index.js` from the repository root, the target is `<repo>/../../config.json`, i.e. a `config.json` in the folder two levels above the repository (the folder that contains `proyectos/`). That folder exists, so the write usually **succeeds**: it silently creates or overwrites a copy of the whole bot config (all IDs) outside the repository, and nothing is logged. Only if that folder is not writable is the error logged and swallowed; the success reply is sent either way.
 2. `commands/utility/setTicketsConfig.js:31-32` mutates the cached config object and serializes that object. The project `config.json` is never updated, so the category is lost on restart. If the path were fixed as-is, the write would also revert any `AUDITORY_CHANNEL_ID` set by `/set_auditory_channel` since startup, because the cached object still holds the old value.
 3. `commands/utility/setTicketsConfig.js:24` uses `|` where `||` was meant. It does not short-circuit, so `category.type` is read even when `category` is null (only possible in theory, since the option is required).
-4. `commands/utility/setTicketsConfig.js:111` does not await or catch `channel.send`.
+4. `commands/utility/setTicketsConfig.js:111` does not await or catch `channel.send`. **Fixed in `fix/moderation-reliability`** (awaited before the confirmation).
 5. `commands/utility/setTicketsConfig.js:10`: the description says "Estable" (should be "Establece").
 6. `commands/utility/setAuditoryChannel.js:20-41` and `setTicketsConfig.js:20`, `setwelcome.js:20`: no check on the caller. Any member can change the audit channel, the ticket category (and post the panel) and the welcome config. **Fixed in `fix/permissions`** (Manage Server check).
 7. `commands/utility/setAuditoryChannel.js:33-35` writes `config.json`, but the running process keeps its cached copy (used by `utils/auditHelper.js:12` and `events/auditored/*`), so the change is not seen until restart (verified: the command edits a separate `JSON.parse` copy, not the cached `require` object).
 8. `commands/utility/report.js:14` uses a hardcoded channel ID that differs from `REPORT_CHANNEL_ID` in `config.json`, which is never read. The mentioned user ID at line 28 is also hardcoded (it matches `OWNER_ID` today).
 9. `commands/utility/report.js:14` reads `interaction.guild` with no guard. Not reachable today: slash commands are registered per guild only, and the client has no `DirectMessages` intent, so prefix messages from DMs never arrive. It would throw if either of those changed.
-10. `commands/utility/report.js:28-29` does not await or catch the send, and the public confirmation is sent even if the send fails.
+10. `commands/utility/report.js:28-29` does not await or catch the send, and the public confirmation is sent even if the send fails. **Fixed in `fix/moderation-reliability`.**
 11. `commands/utility/say.js:29-36`: staff check uses `MOD_ROLES` only. Owner status is not checked, and `utils/permissions.js` is not used. The command is visible to all members.
-12. `commands/utility/say.js:45` sends the text with no mention filtering, so staff can ping `@everyone` from the bot. It also does not await or catch the send.
+12. `commands/utility/say.js:45` sends the text with no mention filtering, so staff can ping `@everyone` from the bot. It also does not await or catch the send. **Mentions fixed in `fix/permissions`; the send is awaited since `fix/moderation-reliability`.**
 13. `commands/utility/say.js:25`: `interaction.member` is null in DMs, so `member.roles` would throw. Not reachable today, for the same reason as item 9.
 14. `commands/utility/say.js:38`: in prefix mode an uncached channel is a plain object without `isSendable`, which throws. The user gets a generic error.
 15. `commands/utility/botinfo.js:20`: the fallback `'Desconocido'` is wrapped in `<@...>`, which renders as an invalid mention.

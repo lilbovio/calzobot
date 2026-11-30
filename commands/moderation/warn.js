@@ -7,7 +7,7 @@
  *
  * Behavior:
  *  1. Refuses self-warns.
- *  2. Checks staff (isStaff).
+ *  2. Checks staff (isStaff). The reason is at most 500 characters (setMaxLength), and truncate() guards the embed fields.
  *  3. Creates a Warns document (userId, guildId, reason, moderatorId, timestamp).
  *  4. Public embed reply in the channel (not ephemeral).
  *  5. DM embed to the warned user; failure is only logged to the console.
@@ -18,6 +18,7 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Warn = require('../../models/warnSchema');
 const { isStaff } = require('../../utils/permissions');
+const { truncate } = require('../../utils/format');
 
 module.exports = {
     /**
@@ -33,6 +34,7 @@ module.exports = {
         .addStringOption(option =>
             option.setName('razon')
                 .setDescription('Razón de la advertencia.')
+                .setMaxLength(500)
                 .setRequired(true)),
 
     /**
@@ -68,7 +70,7 @@ module.exports = {
                 .setDescription(`El usuario ${user} ha sido advertido.`)
                 .addFields(
                     { name: '👮 Moderador', value: `<@${interaction.user.id}>`, inline: true },
-                    { name: '📌 Razón', value: reason, inline: true },
+                    { name: '📌 Razón', value: truncate(reason, 1024), inline: true },
                     { name: '📅 Fecha', value: `<t:${Math.floor(Date.now() / 1000)}:F>` }
                 )
                 .setThumbnail(user.displayAvatarURL())
@@ -82,7 +84,7 @@ module.exports = {
                 .setTitle('⚠️ Has recibido una advertencia')
                 .setDescription(`Has sido advertido en **${interaction.guild.name}**.`)
                 .addFields(
-                    { name: '📌 Razón', value: reason, inline: true },
+                    { name: '📌 Razón', value: truncate(reason, 1024), inline: true },
                     { name: '👮 Moderador', value: `<@${interaction.user.id}>`, inline: true },
                     { name: '📅 Fecha', value: `<t:${Math.floor(Date.now() / 1000)}:F>` }
                 )

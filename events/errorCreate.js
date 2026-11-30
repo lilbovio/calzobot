@@ -32,7 +32,7 @@ module.exports = {
             .setDescription(`\`\`\`${error.message}\`\`\``)
             .setTimestamp();
 
-        /* Not awaited and has no catch. The stack trace is not included, only error.message. */
-        logChannel.send({ embeds: [embed] });
+        /* Not awaited. The catch only logs: rethrowing would send the rejection back to this same 'error' event. The stack trace is not included, only error.message. */
+        logChannel.send({ embeds: [embed] }).catch(console.error);
     },
 };

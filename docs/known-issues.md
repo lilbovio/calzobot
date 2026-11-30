@@ -37,11 +37,15 @@ Severity:
 
 ### C3. Re-jailing destroys the saved roles, and the old timer releases early (Verified)
 
+**Status: fixed in `fix/moderation-reliability`** (an existing record keeps `rolesPrevios`; only `liberacion`, `razon` and `timesJailed` change, and there are no timers to cancel. Line numbers below refer to the old code.)
+
 - **Where:** `commands/moderation/jail.js:95` (snapshot), `:119-125` (update of the existing record), `:159` (timer).
 - **What goes wrong:** jailing someone who is already jailed snapshots their current roles (the jail role, plus the persistent role) and overwrites `rolesPrevios`. The original roles are lost for good. The first timer is not cancelled: when it fires it deletes the new record and "restores" the jail-state roles, so the user ends up with the jail role, no record, and no further release.
 - **Fix:** if a record exists, keep its `rolesPrevios` and only extend `liberacion`; keep timer handles in a `Map` keyed by guild+user and `clearTimeout` the old one (or see C4).
 
 ### C4. Jail releases and temporary-ban expiries live only in memory (Verified)
+
+**Status: fixed in `fix/moderation-reliability`** (`services/moderationScheduler.js` polls the `Jail` and new `TempBan` collections once a minute, starting on ready. Temporary bans made before the deploy have no record and must be lifted by hand.)
 
 - **Where:** `commands/moderation/jail.js:159`, `commands/moderation/ban.js:113`.
 - **What goes wrong:** both use `setTimeout`. A restart (or a crash, see H1) loses every pending timer: jailed users stay jailed until someone runs `/free`, and temp-banned users stay banned forever. The jail record still exists, so the information is there, but nothing reads it at startup. Temp bans are not stored anywhere.
@@ -49,11 +53,15 @@ Severity:
 
 ### C5. Durations above about 24.8 days end immediately (Verified)
 
+**Status: fixed in `fix/moderation-reliability`** (no `setTimeout`; `/jail` and `/ban` cap durations at 365 days and reject zero or negative ones.)
+
 - **Where:** `commands/moderation/jail.js:159` (regex accepts any `Nd`), `commands/moderation/ban.js:113` (`ms()` accepts any value).
 - **What goes wrong:** `setTimeout` takes a signed 32-bit delay. Node prints `TimeoutOverflowWarning` and sets the delay to 1 ms (checked on the installed Node 24). `/jail tiempo:30d` releases the user almost at once; `/ban tiempo:30d` unbans almost at once. `ms()` also accepts negative values (`-1h`), which fire at once too.
 - **Fix:** cap the input (for example 28 days) or, better, use the persisted scheduler from C4.
 
 ### C6. Release deletes the jail record before restoring roles (Verified)
+
+**Status: fixed in `fix/moderation-reliability`** (`releaseJail()` fetches the member, restores roles, then deletes the record. Saved roles that were deleted or that the bot cannot assign are skipped. If the restore still fails, for example because the bot cannot remove the jail role, the record is kept and retried every minute with an error in the console; nothing alerts the staff.)
 
 - **Where:** `commands/moderation/jail.js:160-169`, `commands/moderation/free.js:47-59`.
 - **What goes wrong:** `findOneAndDelete` runs first. If the member is not in the cache (left and rejoined, or never cached), or `roles.set` fails (role hierarchy, missing Manage Roles), the record is already gone and the saved roles can never be restored.
@@ -77,17 +85,23 @@ Severity:
 
 ### H1. Any failed un-awaited Discord call crashes the bot (Verified)
 
+**Status: fixed in `fix/moderation-reliability`** (every listed call is awaited or caught, and `index.js` has an `unhandledRejection` logger. Still un-awaited and uncaught: `commands/moderation/removewarn.js` (two `interaction.reply` calls); with the logger they are only logged.)
+
 - **Where:** `index.js:192`, `events/errorCreate.js:36`, `commands/utility/report.js:55-56`, `commands/utility/say.js:75`, `commands/moderation/jail.js:151,177,183`, `commands/moderation/ban.js:105,126`, `commands/moderation/kick.js:85`, `commands/moderation/free.js:71,75`, `events/buttonInteraction.js:64,73,78,82,142`, `events/guildMemberAdd.js:49`, `events/selectMenuInteraction.js:107-143`, `commands/utility/setTicketsConfig.js:151`; and the bodies of the `setTimeout` callbacks in `jail.js` and `ban.js`.
 - **What goes wrong:** these promises are neither awaited nor caught, and there is no `process.on('unhandledRejection')`. On Node 15+ an unhandled rejection terminates the process (verified on the installed Node 24: exit code 1). A member with closed DMs at jail release, a deleted log channel, a missing permission or a failed ticket-channel creation stops the bot and, through C4, loses all timers. (Rejections from **awaited** code inside listeners are fine: discord.js uses `captureRejections`, so they reach `events/errorCreate.js`.)
 - **Fix:** await and catch each call (`.catch(console.error)` for fire-and-forget sends), wrap timer bodies in try/catch, and add a `process.on('unhandledRejection', ...)` logger as a safety net.
 
 ### H2. `/ban` never posts the unban notice (Verified)
 
+**Status: fixed in `fix/moderation-reliability`** (the scheduler posts the notice to `LOG_CHANNEL_ID`.)
+
 - **Where:** `commands/moderation/ban.js:125`.
 - **What goes wrong:** reads `config.logChannelId`; the key in `config.json` is `LOG_CHANNEL_ID`. The lookup is `undefined`, so the notice is skipped silently.
 - **Fix:** use `config.LOG_CHANNEL_ID`.
 
 ### H3. `/ban borrar_mensajes` deletes minutes of history, not messages (Verified)
+
+**Status: fixed in `fix/moderation-reliability`** (integer choices: none, 1 hour, 24 hours, 7 days.)
 
 - **Where:** `commands/moderation/ban.js:97`.
 - **What goes wrong:** the option says "cantidad de mensajes" (1-50), but the value is multiplied by 60 and sent as `deleteMessageSeconds`. `borrar_mensajes:5` deletes the last 5 minutes of the user's messages.
@@ -139,11 +153,15 @@ Severity:
 
 ### H11. Long reasons break moderation after the action is done (Verified)
 
+**Status: partially fixed in `fix/moderation-reliability`** (`setMaxLength(500)` on `/jail`, `/ban`, `/kick` and `/warn` reasons, `truncate()` in their embeds, and `/seewarns` stays within the field and size limits. Still open: the prefix versions do not enforce `max_length` (see N1), so prefix reasons can still be longer than 500 characters; the embeds cope, but `/ban` and `/kick` pass the reason to Discord's audit log, which accepts at most 512 characters.)
+
 - **Where:** `commands/moderation/jail.js:143` (reason as embed field value, before the timer at `:159`), `commands/moderation/warn.js:72` (after `Warn.create`), `commands/moderation/seewarns.js:60` (reason as field **name**, max 256).
 - **What goes wrong:** the string options have no `setMaxLength`, so Discord allows up to 6000 characters. `EmbedBuilder.addFields` throws for a field value over 1024 or a name over 256 (checked on the installed discord.js). `/jail` with a reason over 1024 characters has already replaced the roles and saved the record, then throws before `setTimeout`: **the user is never released automatically.** `/warn` saves the warning and then reports an error. `/seewarns` fails for any user with a warning reason over ~250 characters.
 - **Fix:** `setMaxLength(500)` on reason options and `truncate()` when building embeds; in `jail.js`, schedule the release before building the reply.
 
 ### H12. Startup continues without a database (Verified)
+
+**Status: partially fixed in `fix/moderation-reliability`** (a `client.login()` failure now exits with code 1. A failed MongoDB connection is still only logged.)
 
 - **Where:** `index.js:227-250`, `:253`.
 - **What goes wrong:** a failed `mongoose.connect` is logged and the bot logs in anyway. Prefix and AFK caches load empty after a 10 s buffering timeout, and every economy, betting, warn and jail command fails (economy commands fail fast: `asPromise()` rejects with the initial connection error). `connectMongo()` is not awaited or caught, so a `client.login` failure is an unhandled rejection.
@@ -237,6 +255,46 @@ Severity:
 - **What goes wrong:** if MongoDB is unavailable at startup, the failure is logged and the caches stay empty until restart: custom prefixes stop working (only the default prefix answers) and stored AFK states are ignored. Nothing retries.
 - **Fix:** retry `load()` when the connection opens (`mongoose.connection.on('connected', ...)`).
 
+### N1. Prefix commands skip `max_length` and integer choices (Verified)
+
+Found while reviewing `fix/moderation-reliability`.
+
+- **Where:** `utils/interactionCompat.js`, `coerce()`.
+- **What goes wrong:** the prefix layer checks choices only for string options, and never checks `max_length`. A prefix `/ban` could pass any `borrar_mensajes` value (`ban.js` now rejects values outside the four choices itself), and prefix reasons are not limited to 500 characters.
+- **Fix:** apply `choices` to integer and number options too, and enforce `min_length` / `max_length` for strings.
+
+### N2. A failed role restore is retried forever, silently (Verified)
+
+Found while reviewing `fix/moderation-reliability`.
+
+- **Where:** `services/moderationScheduler.js`, `releaseJail()`.
+- **What goes wrong:** when `roles.set` fails on release (bot below the jail role, Manage Roles removed), the record is kept and the scheduler retries every minute, logging an error each time. Staff only find out if they read the console or run `/seejail` ("Ya debería estar libre").
+- **Fix:** post a one-time notice to `LOG_CHANNEL_ID`, or count attempts on the record.
+
+### N3. Leaving the server ends a jail
+
+Found while reviewing `fix/moderation-reliability`.
+
+- **Where:** `services/moderationScheduler.js`, `events/guildMemberAdd.js`.
+- **What goes wrong:** if a jailed member is not in the server when the release is due, the record is deleted. A member who leaves and rejoins before then has no jail role (nothing re-applies it on join), and gets their saved roles back when the release runs.
+- **Fix:** re-apply the jail role in `guildMemberAdd` when a record exists.
+
+### N4. Two bot processes would release and unban twice
+
+Found while reviewing `fix/moderation-reliability`.
+
+- **Where:** `services/moderationScheduler.js`.
+- **What goes wrong:** nothing stops two processes (for example during a deploy overlap) from running the scheduler at once. Both can pick up the same due record: `roles.set` and the delete by `_id` are idempotent, so the result is correct, but the member gets two DMs and `LOG_CHANNEL_ID` gets two release or unban embeds (the second unban gets Unknown Ban and is ignored).
+- **Fix:** claim each record atomically before processing it (`findOneAndUpdate` with a lease field), or make sure only one process runs.
+
+### N5. A ban made outside `/ban` can be lifted by an old `TempBan`
+
+Found while reviewing `fix/moderation-reliability`.
+
+- **Where:** `services/moderationScheduler.js`, `commands/moderation/ban.js`.
+- **What goes wrong:** only `/ban` clears a `TempBan`. If a temporarily banned user is unbanned and banned again from Discord's own UI (or another bot), the old record is still there and the scheduler unbans the user when it expires.
+- **Fix:** listen to `guildBanRemove` and delete the matching `TempBan`.
+
 ---
 
 ## Low / cleanup
@@ -246,7 +304,7 @@ Severity:
 - **L3. Slash registration replaces all guild commands on every start** (Verified) - `index.js:207`. Intended by design, but any command added by another tool or by hand is removed. Fix: document it, or register only on demand (a deploy script).
 - **L4. `'ready'` is the deprecated event name** (Verified) - `index.js:182`, `events/youtubeVideos.js:49`. Works on 14.27 with a one-time `DeprecationWarning`; stops firing on discord.js v15. Fix: use `Events.ClientReady`.
 - **L5. Unused `Partials` import** (Verified) - `index.js:40`. Remove it, or enable partials (M10).
-- **L6. Undeclared dependencies** (Verified) - `ms` (`ban.js:20`) resolves to the hoisted `ms@2.1.3` required by `mongoose` and `debug`; `discord-api-types` (`index.js:23`, `events/buttonInteraction.js:10`, `events/selectMenuInteraction.js:11`) to the hoisted 0.38.55 required by discord.js and `@discordjs/builders`. A dependency upgrade can remove them. Fix: add both to `package.json`.
+- **L6. Undeclared dependencies** (Verified) - `ms` (`ban.js:20`) resolves to the hoisted `ms@2.1.3` required by `mongoose` and `debug`; `discord-api-types` (`index.js:23`, `events/buttonInteraction.js:10`, `events/selectMenuInteraction.js:11`) to the hoisted 0.38.55 required by discord.js and `@discordjs/builders`. A dependency upgrade can remove them. Fix: add both to `package.json`. **Status: `ms` declared in `fix/moderation-reliability`;** `discord-api-types` is still undeclared.
 - **L7. Mixed builder imports** (Verified) - `free.js`, `removewarn.js`, `setprefix.js`, `say.js`, `report.js`, `setAuditoryChannel.js`, `setTicketsConfig.js`, `buttonInteraction.js`, `selectMenuInteraction.js` import builders from `@discordjs/builders`, others from `discord.js`. Works; pick one.
 - **L8. Inconsistent permission models** (Verified) - `/ban` and `/kick` use Discord permissions only; most other moderation commands use `MOD_ROLES`; `/setprefix` and `/bet` use `isStaff()`, which also accepts `OWNER_ID` (by design). `requireStaff()` in `utils/permissions.js` and `getHistory()` in `services/economyService.js` are never called. Fix: use `isStaff()` (or one documented policy) everywhere.
 - **L9. `/warn` has no default member permission** (Verified) - `commands/moderation/warn.js:26-36`. It checks `MOD_ROLES` in code, so it is not a hole, but it is visible to every member, and its denial (and `/removewarn`'s) is public. Fix: add `setDefaultMemberPermissions(ModerateMembers)` and make denials ephemeral.

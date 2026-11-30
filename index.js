@@ -6,6 +6,9 @@
  */
 require('dotenv').config();
 
+/* Safety net: on Node 15+ an unhandled promise rejection terminates the process. This handler logs it instead, so one failed Discord call (a closed DM, a deleted channel, a missing permission) does not stop the bot. There is deliberately no uncaughtException handler: continuing after a synchronous crash is unsafe. */
+process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason));
+
 /* Environment variables that must be set (see docs/configuration.md). A value that starts with "replace_with_" counts as missing (placeholder still in .env). Missing values throw synchronously before anything connects. */
 const requiredEnvVars = ['DISCORD_TOKEN', 'MONGO_URI', 'YOUTUBE_API_KEY'];
 const missingEnvVars = requiredEnvVars.filter(name =>
@@ -14,6 +17,44 @@ const missingEnvVars = requiredEnvVars.filter(name =>
 if (missingEnvVars.length) {
     throw new Error(`Missing required environment variables: ${missingEnvVars.join(', ')}`);
 }
+
+/**
+ * Applies the optional MONGO_DNS_SERVERS variable (comma-separated IP addresses) with dns.setServers().
+ *
+ * Why: on some home routers the IPv6 DNS server refuses SRV queries. Node's c-ares resolver tries that
+ * server first, so a mongodb+srv:// URI fails with "querySrv EREFUSED", even though Windows resolves the
+ * same name. Pointing Node at a public DNS server that answers SRV queries fixes it.
+ *
+ * Scope: dns.setServers() only changes dns.resolve*(), which the MongoDB driver uses for SRV and TXT
+ * lookups. It does not change dns.lookup(), which discord.js (undici) and axios use, so in practice only
+ * the MongoDB SRV lookup is affected. Unset or empty means nothing is changed.
+ */
+function applyMongoDnsServers() {
+    const raw = process.env.MONGO_DNS_SERVERS;
+    if (!raw || !raw.trim()) return;
+
+    const net = require('net');
+    const entries = raw.split(',').map(entry => entry.trim()).filter(Boolean);
+    const valid = entries.filter(entry => net.isIP(entry) !== 0);
+    const invalid = entries.filter(entry => net.isIP(entry) === 0);
+
+    if (invalid.length) {
+        console.warn(`⚠️ MONGO_DNS_SERVERS tiene valores que no son IP y se ignoran: ${invalid.join(', ')}`);
+    }
+    if (!valid.length) {
+        console.warn('⚠️ MONGO_DNS_SERVERS está definido pero no contiene ninguna IP válida. Se usa la configuración DNS del sistema.');
+        return;
+    }
+
+    try {
+        require('dns').setServers(valid);
+    } catch (err) {
+        console.warn(`⚠️ No se pudo aplicar MONGO_DNS_SERVERS (${err.message}). Se usa la configuración DNS del sistema.`);
+        return;
+    }
+    console.log(`🌐 Servidores DNS para MongoDB (MONGO_DNS_SERVERS): ${valid.join(', ')}`);
+}
+applyMongoDnsServers();
 
 const { Client, GatewayIntentBits, Collection, EmbedBuilder } = require('discord.js');
 /* Builders and REST helper used to turn command definitions into the JSON that Discord expects. */
@@ -188,8 +229,8 @@ client.once('ready', async () => {
             .setTitle("✅ Bot Encendido")
             .setDescription(`**Funcionando correctamente**\n📌 **Cargados:** ${client.commands.size} comandos\n📶 **Ping:** ${client.ws.ping}ms`)
             .setTimestamp(); 
-        /* The promise is not awaited and has no catch. A failed send becomes an unhandled promise rejection. */
-        logChannel.send({ embeds: [embed] });
+        /* Not awaited. A failed send is logged by the catch instead of becoming an unhandled rejection. */
+        logChannel.send({ embeds: [embed] }).catch(console.error);
     }
     client.user.setPresence({
         activities: [{ name: 'Nuevo sistema de economia, juegalo!', type: 0 }], // Cambia el nombre del estado
@@ -221,8 +262,8 @@ client.once('ready', async () => {
  * A failed MongoDB connection is logged but does NOT stop startup: the bot logs in and continues
  * without a database (see the comment in the transactions block for the consequences).
  * @returns {Promise<void>}
- * @throws Does not throw for database errors. Errors from client.login() reject the returned promise,
- * which nobody awaits (see the last line of this file).
+ * @throws Does not throw for database errors. Errors from client.login() reject the returned promise;
+ * the caller at the end of this file logs them and exits with code 1.
  */
 async function connectMongo() {
     try {
@@ -240,6 +281,9 @@ async function connectMongo() {
         }
     } catch (err) {
         console.error('❌ Error al conectar a MongoDB:', err.message);
+        if (String(err.message).includes('querySrv')) {
+            console.warn('⚠️ Falló la consulta DNS SRV del URI mongodb+srv://. Si el router no responde consultas SRV, configurá MONGO_DNS_SERVERS=1.1.1.1,8.8.8.8 en .env (ver docs/configuration.md).');
+        }
     }
 
     /* Load the per-guild prefixes stored in MongoDB. If the database is down the defaults from config.json are used. */
@@ -249,5 +293,8 @@ async function connectMongo() {
     await client.login(config.TOKEN);
 }
 
-/* Start the bot. The promise is not awaited. MongoDB failures are logged and startup continues; a client.login() failure (for example an invalid token) is an unhandled rejection, which terminates the process on Node 15+. */
-connectMongo();
+/* Start the bot. MongoDB failures are logged inside connectMongo() and startup continues (see H12 in docs/known-issues.md). Anything that still rejects, in practice a client.login() failure such as an invalid token, exits with code 1 so a process manager restarts the bot instead of leaving it running without a Discord connection. */
+connectMongo().catch((err) => {
+    console.error('❌ Error fatal al iniciar el bot:', err);
+    process.exit(1);
+});
