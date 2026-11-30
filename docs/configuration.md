@@ -87,6 +87,8 @@ npm start
 
 `npm start` runs `node index.js`. Run it from the repository root. Values still starting with `replace_with_` (the `.env.example` placeholders) are treated as missing, and startup fails with a clear error.
 
+MongoDB must be reachable at startup: the bot retries the connection for about 2 minutes and then exits with code 1 without logging in to Discord. On the host, run it under a process manager (pm2, systemd, Docker restart policy). See [architecture.md](./architecture.md#database-connection).
+
 Node.js 22 or 24 is recommended (the versions CI tests). Run `npm run ci` to run the CI checks locally.
 
 Developer Portal settings (Bot tab):

@@ -6,9 +6,10 @@
  *             Unlike most moderation commands, MOD_ROLES from config.json is NOT checked here.
  *
  * Behavior:
- *  - Refuses self-bans and users who are not cached in the guild (member lookup uses the cache).
- *    In slash mode the target member is always cached (discord.js caches the resolved option member);
- *    in prefix mode only mentions are, so a raw ID of an offline member gives "Usuario no encontrado".
+ *  - Refuses self-bans and users who are not in the guild. The member is looked up with members.fetch() (cache
+ *    first, then the API), so a member who is not cached is still found. A user who is not in the guild gets
+ *    "Usuario no encontrado".
+ *  - Refuses targets that fail checkModerationTarget() (owner, role hierarchy, bot's role below the target's).
  *  - Validates the optional duration with the "ms" package: it must be a positive number of at most 365 days.
  *  - Calls member.ban(). borrar_mensajes is a choice of seconds of history (0, 3600, 86400, 604800), passed as is.
  *  - Temporary bans store their expiry in the TempBan collection AFTER the ban succeeds. The unban itself, and the
@@ -23,6 +24,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('disc
 const ms = require('ms'); // Para manejar el tiempo en formato fácil (Ejemplo: "1h", "10m", "2d")
 const TempBan = require('../../models/tempBanSchema');
 const { truncate } = require('../../utils/format');
+const { checkModerationTarget, fetchTargetMember } = require('../../utils/permissions');
 
 /* Longest allowed temporary ban: 365 days, in milliseconds. */
 const MAX_BAN_MS = 365 * 24 * 60 * 60 * 1000;
@@ -82,7 +84,8 @@ module.exports = {
             }
 
             const user = interaction.options.getUser('usuario');
-            const member = interaction.guild.members.cache.get(user.id);
+            /* Cache first, then the API. Users outside the server are null; other lookup errors (network) throw into the catch below. */
+            const member = await fetchTargetMember(interaction.guild, user.id);
             const reason = interaction.options.getString('razon') || 'No especificada';
             const timeInput = interaction.options.getString('tiempo');
             const deleteMessageSeconds = interaction.options.getInteger('borrar_mensajes') || 0;
@@ -92,6 +95,10 @@ module.exports = {
             }
 
             if (!member) return interaction.reply({ content: '❌ Usuario no encontrado.', ephemeral: true });
+
+            /* Role hierarchy, owner and bot-capability checks. Runs before the ban and before any database change. */
+            const hierarchy = checkModerationTarget(interaction.member, member, { action: 'ban' });
+            if (!hierarchy.ok) return interaction.reply({ content: `❌ ${hierarchy.reason}`, ephemeral: true });
 
             /* Slash commands only accept the four choices; the prefix version (utils/interactionCompat.js) does not check integer choices. */
             if (!(deleteMessageSeconds in BORRAR_LABELS)) {

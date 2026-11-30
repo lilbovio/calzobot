@@ -75,6 +75,7 @@ firing on discord.js v15. Switching both to `Events.ClientReady` is a safe chang
 | `events/selectMenuInteraction.js` | `interactionCreate` | `on` | Ticket-type select menu: creates a private ticket channel |
 | `events/messageCreate.js` | `messageCreate` | `on` | AFK handling and prefix command dispatch |
 | `events/guildMemberAdd.js` | `guildMemberAdd` | `on` | Welcome embed for new members, from the database |
+| `events/jailRejoin.js` | `guildMemberAdd` | `on` | Re-applies the jail roles to a member who rejoins during an active jail, and logs it |
 | `events/youtubeVideos.js` | `ready` | `once` | Polls YouTube every 5 minutes and announces new uploads |
 | `events/errorCreate.js` | `error` | `on` | Logs client errors to the console and to a log channel |
 | `events/moderationScheduler.js` | `clientReady` | `once` | Starts the moderation scheduler (jail releases, temporary-ban expiries) |
@@ -224,6 +225,17 @@ neither falls through to the "no está implementado" reply instead.
 4. Sends an embed (title "Bienvenido", green) with the text. If `image` is true, the
    member's avatar is used as the thumbnail. The content is also a mention, so the
    member is pinged.
+
+## `jailRejoin.js` (re-jail on rejoin)
+
+A second, independent `guildMemberAdd` listener; the welcome message still runs. It closes the leave-and-rejoin jail evasion (known issue N3). Needs the `GuildMembers` intent, which `index.js` already requests.
+
+1. Reads the `Jail` record for the member in that guild. No record, or `liberacion` already passed (the scheduler releases it): nothing happens.
+2. Calls `applyJailState()` from `services/moderationScheduler.js`, which sets the roles to the same list `/jail` uses (`jailRoleIds()`). `rolesPrevios` is never changed.
+3. Posts an embed to `LOG_CHANNEL_ID` if the channel is cached: "Usuario re-jaileado al volver a entrar" when the roles were set, or a warning asking to check the bot's permissions when `roles.set` failed.
+4. When the roles were set, one more check 15 s later (`recheckJailState`): it re-reads the record (skipped if the member was freed or the sentence ended), and if roles other than the jail roles appeared meanwhile (another bot's auto-role), sets the jail roles again and logs a console warning. The timer is `unref()`ed.
+
+Every error (database, Discord) is caught and logged, so nothing reaches the client `error` event. See [moderation.md](./moderation.md) section 4.5.
 
 ## `youtubeVideos.js` (YouTube notifier)
 

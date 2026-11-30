@@ -4,6 +4,8 @@
  * canManageGuild() checks the Manage Server permission (used by the server configuration commands).
  * hasDefaultMemberPermissions() applies a command's default_member_permissions value; Discord enforces that
  * value only for slash commands, so utils/interactionCompat.js calls it for prefix commands.
+ * checkModerationTarget() applies the role-hierarchy rules to /jail, /ban and /kick (owner, self, role position, bot capability);
+ * fetchTargetMember() looks up their target and treats only "not a member" answers as absent.
  */
 const config = require('../config.json');
 const { PermissionFlagsBits } = require('discord.js');
@@ -87,5 +89,76 @@ function hasDefaultMemberPermissions(member, command) {
     return member.permissions.has(required === 0n ? PermissionFlagsBits.Administrator : required);
 }
 
+/* Message used when the role data needed by checkModerationTarget() is missing (raw or partial objects). */
+const UNVERIFIED_ROLES = 'No pude verificar los roles de ese usuario. Inténtalo de nuevo.';
+
+/* Bot-capability getter that each moderation action needs on the target member (rule f of checkModerationTarget). */
+const ACTION_CAPABILITY = { jail: 'manageable', ban: 'bannable', kick: 'kickable' };
+
+/**
+ * Checks whether the invoking member may run a moderation action against a target member. Rules, in order:
+ *  a) no target (the user is not in the server): allowed, because Discord itself limits what the bot can do;
+ *  b) the target is the actor: refused;
+ *  c) the target is the guild owner: refused;
+ *  d) the actor is the guild owner or config.OWNER_ID: the role comparison (e) is skipped;
+ *  e) the target's highest role is at or above the actor's highest role: refused;
+ *  f) the bot cannot act on the target (see options.action): refused. Rule f also applies to owners, since it is
+ *     about the bot, not the actor.
+ * Fails closed: when rule e needs role positions that are missing (raw or partial objects), the action is refused.
+ * @param {import('discord.js').GuildMember|null} actor Member who runs the command.
+ * @param {import('discord.js').GuildMember|null} target Member the action applies to, or null when the user is not in the server.
+ * @param {{ action?: 'jail'|'ban'|'kick' }} [options] Selects rule f: 'jail' checks target.manageable, 'ban' target.bannable,
+ *        'kick' target.kickable. Without a known action, rule f is skipped.
+ * @returns {{ ok: true } | { ok: false, reason: string }} ok: true when the action may proceed. Otherwise reason is the
+ *          Spanish message to show the user.
+ */
+function checkModerationTarget(actor, target, { action } = {}) {
+    if (!target) return { ok: true };
+    if (!actor) return { ok: false, reason: UNVERIFIED_ROLES };
+
+    const denied = reason => ({ ok: false, reason });
+
+    if (target.id === actor.id) return denied('No puedes usar este comando contigo mismo.');
+    if (target.id === target.guild?.ownerId) return denied('No puedes moderar al dueño del servidor.');
+
+    const isOwner = actor.id === config.OWNER_ID || actor.id === actor.guild?.ownerId;
+    if (!isOwner) {
+        const actorTop = actor.roles?.highest?.position;
+        const targetTop = target.roles?.highest?.position;
+        if (typeof actorTop !== 'number' || typeof targetTop !== 'number') return denied(UNVERIFIED_ROLES);
+        if (targetTop >= actorTop) return denied('No puedes moderar a alguien con un rol igual o superior al tuyo.');
+    }
+
+    const capability = ACTION_CAPABILITY[action];
+    if (capability && !target[capability]) {
+        return denied('No puedo moderar a ese usuario: su rol está por encima del mío.');
+    }
+
+    return { ok: true };
+}
+
+/* Discord API error codes that mean the user is not a member of the guild: Unknown Member and Unknown User. */
+const NOT_A_MEMBER_CODES = new Set([10007, 10013]);
+
+/**
+ * Looks up the target of a moderation command (cache first, then the API).
+ * Only "not a member" answers become null. Any other error (network, rate limit, Discord outage) is rethrown, so a
+ * transient failure is reported as an error instead of being treated as "the user is not in the server".
+ * @param {import('discord.js').Guild} guild Guild to search.
+ * @param {string} userId User ID. A value that is not a snowflake (prefix stub for unparsable text) gives null
+ *        without calling the API.
+ * @returns {Promise<import('discord.js').GuildMember|null>} The member, or null when the user is not in the guild.
+ * @throws {Error} Any members.fetch error other than Unknown Member / Unknown User.
+ */
+async function fetchTargetMember(guild, userId) {
+    if (!/^\d{17,20}$/.test(String(userId))) return null;
+    try {
+        return await guild.members.fetch(userId);
+    } catch (err) {
+        if (NOT_A_MEMBER_CODES.has(err?.code)) return null;
+        throw err;
+    }
+}
+
 /* The helpers read OWNER_ID and MOD_ROLES from config.json at call time through the cached module object. */
-module.exports = { isStaff, requireStaff, canManageGuild, hasDefaultMemberPermissions };
+module.exports = { isStaff, requireStaff, canManageGuild, hasDefaultMemberPermissions, checkModerationTarget, fetchTargetMember };

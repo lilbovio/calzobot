@@ -161,7 +161,7 @@ Severity:
 
 ### H12. Startup continues without a database (Verified)
 
-**Status: partially fixed in `fix/moderation-reliability`** (a `client.login()` failure now exits with code 1. A failed MongoDB connection is still only logged.)
+**Status: fixed in `fix/jail-evasion-hierarchy-db`** (`connectMongoWithRetry()` in `index.js` tries 5 times with waits of 5/10/20/40 s, then throws and the process exits with code 1 before `client.login()`. `disconnected` / `reconnected` are logged after startup, and the scheduler pauses while the database is down. Earlier, `fix/moderation-reliability` made a `client.login()` failure exit with code 1. Needs a process manager on the host; see `docs/architecture.md`.)
 
 - **Where:** `index.js:227-250`, `:253`.
 - **What goes wrong:** a failed `mongoose.connect` is logged and the bot logs in anyway. Prefix and AFK caches load empty after a 10 s buffering timeout, and every economy, betting, warn and jail command fails (economy commands fail fast: `asPromise()` rejects with the initial connection error). `connectMongo()` is not awaited or caught, so a `client.login` failure is an unhandled rejection.
@@ -245,6 +245,8 @@ Severity:
 
 ### M13. Cache-only member lookups in prefix mode (Verified)
 
+**Status: partially fixed in `fix/jail-evasion-hierarchy-db`** (`/jail`, `/ban` and `/kick` use `fetchTargetMember()` from `utils/permissions.js`. `free.js`, `steal.js` and `transfer.js` still read the cache only.)
+
 - **Where:** `commands/moderation/ban.js:66`, `kick.js:53`, `jail.js:59`, `free.js:43`, `commands/economy/steal.js:47`, `transfer.js:49`.
 - **What goes wrong:** the guild has more than 50 members, so discord.js does not cache offline members at startup. Slash mode is fine (the option's member is cached before `execute`). In prefix mode a mention is cached too, but a raw user ID of a member the bot has not seen gives "Usuario no encontrado".
 - **Fix:** `await guild.members.fetch(id).catch(() => null)` instead of `cache.get`.
@@ -275,6 +277,8 @@ Found while reviewing `fix/moderation-reliability`.
 
 Found while reviewing `fix/moderation-reliability`.
 
+**Status: fixed in `fix/jail-evasion-hierarchy-db`** (`events/jailRejoin.js` re-applies the jail roles on `guildMemberAdd` while the record's `liberacion` is in the future, and posts a notice to `LOG_CHANNEL_ID`. Limits: see N6.)
+
 - **Where:** `services/moderationScheduler.js`, `events/guildMemberAdd.js`.
 - **What goes wrong:** if a jailed member is not in the server when the release is due, the record is deleted. A member who leaves and rejoins before then has no jail role (nothing re-applies it on join), and gets their saved roles back when the release runs.
 - **Fix:** re-apply the jail role in `guildMemberAdd` when a record exists.
@@ -294,6 +298,29 @@ Found while reviewing `fix/moderation-reliability`.
 - **Where:** `services/moderationScheduler.js`, `commands/moderation/ban.js`.
 - **What goes wrong:** only `/ban` clears a `TempBan`. If a temporarily banned user is unbanned and banned again from Discord's own UI (or another bot), the old record is still there and the scheduler unbans the user when it expires.
 - **Fix:** listen to `guildBanRemove` and delete the matching `TempBan`.
+
+### N6. Rejoin re-jail limits
+
+Found while reviewing `fix/jail-evasion-hierarchy-db`.
+
+- **Where:** `events/jailRejoin.js`, `services/moderationScheduler.js` `applyJailState()`.
+- **What goes wrong:** (a) a member who rejoins has no roles yet, so the persistent role is not kept while jailed (it comes back on release from `rolesPrevios`). (b) Roles added after the join by another bot (auto-roles) or by Discord onboarding: `events/jailRejoin.js` checks once more 15 s after the re-jail and sets the jail roles again if other roles appeared (the record is re-read first, so a member freed meanwhile is left alone). Roles added later than that (for example an auto-role bot that waits for membership screening) are not removed. (c) If the member rejoins within milliseconds of `liberacion`, the re-jail can land after the scheduler's release and leave the jail role without a record; staff would remove it by hand. (d) If `roles.set` fails, the notice is posted but nothing retries.
+- **Fix:** (b) check the auto-role setup on the server (exclude the jail role holders, or make the auto-role fire on join, not after screening); a `guildMemberUpdate` guard would cover the rest. (c)/(d) acceptable for now.
+
+### N7. `/free` and `/warn` have no role-hierarchy check
+
+Found while reviewing `fix/jail-evasion-hierarchy-db`.
+
+- **What goes wrong:** P1 covered `/jail`, `/ban` and `/kick` only. Any staff member can still free or warn someone ranked above them. Related: a moderator whose highest role is at or below the jail role cannot re-jail (extend) a jailed member, because the target's highest role is then the jail role. The reverse also holds: if the jail role is low, a junior moderator can extend (up to 365 days) the jail of someone who outranked them before the jail, because the check sees only the current roles, not `rolesPrevios`.
+- **Fix:** call `checkModerationTarget()` in `/free` and `/warn` (with no `action`, so the bot-capability rule is skipped for `/warn`); keep the jail role low in the role list; for the re-jail path of `/jail` (and `/free`), also compare against the highest position among `rolesPrevios`.
+
+### N8. Moderation commands during a MongoDB outage after startup
+
+Found while reviewing `fix/jail-evasion-hierarchy-db`.
+
+- **Where:** `commands/moderation/jail.js`, `ban.js` (and every command that reads the database without `deferReply()`).
+- **What goes wrong:** after startup mongoose buffers model calls while disconnected and fails them after 10 s (`bufferTimeoutMS`). The commands do not defer, so the error reply arrives after Discord's 3 s limit and fails with "Unknown interaction" (logged); the moderator sees "The application did not respond". Nothing crashes. `/jail` changes nothing (its first database call fails before any role change). `/ban` with `tiempo` bans first, then the `TempBan` write fails: the ban stays without an automatic unban, and the warning that says so is lost with the expired interaction.
+- **Fix:** in `/ban`, refuse a temporary ban up front when `mongoose.connection.readyState !== 1`, or `deferReply()` before the ban; consider deferring in the other database-backed moderation commands.
 
 ---
 
@@ -320,15 +347,17 @@ Found while reviewing `fix/moderation-reliability`.
 - **L19. Typos and debug output** (Verified) - `setTicketsConfig.js:35` "Estable" (should be "Establece"); `jail.js:97` logs the role list; `removewarn.js:54,61,66` log full warn documents; `jail.js:63` hardcodes a persistent role ID (should be a config key); `events/errorCreate.js:26` hardcodes a log channel that differs from `LOG_CHANNEL_ID` (make it a config key; owner decision which one).
 - **L20. `setTicketsConfig.js:59` uses `|` instead of `||`** (Verified) - `category.type` would be read on `null`. Not reachable today (the option is required and the prefix layer rejects missing required options).
 - **L21. Jail history is not a history** (Verified) - `commands/moderation/jailhistory.js`, `models/jailSchema.js`. Records are deleted on release, so `/jailhistory` shows at most the current jail, `timesJailed` restarts at 1, and `activo` is never read or written.
-- **L22. Project hygiene** (Verified) - `package.json` has no `scripts` (no `npm start`) and no `engines` (discord.js 14 needs Node 18+). No tests exist. Line endings: the Git index is uniformly LF and `core.autocrlf=true` normalizes on commit, but the working tree is mixed (some files have CRLF code with LF comment lines added by the documentation pass). Add a `.gitattributes` (`* text=auto eol=lf`) so editors and tools agree.
+- **L22. Project hygiene** (Verified) - `package.json` now has `scripts` (`npm start`, `npm run ci`) but no `engines` (discord.js 14 needs Node 18+). No tests exist. Line endings: the Git index is uniformly LF and `core.autocrlf=true` normalizes on commit, but the working tree is mixed (some files have CRLF code with LF comment lines added by the documentation pass). Add a `.gitattributes` (`* text=auto eol=lf`) so editors and tools agree.
 
 ---
 
 ## Permission follow-ups
 
-Found during the final review of the `fix/permissions` change. Not fixed yet.
+Found during the final review of the `fix/permissions` change. Not fixed yet, unless a **Status** line says otherwise.
 
 ### P1. No role-hierarchy checks on `/jail`, `/ban`, `/kick`
+
+**Status: fixed in `fix/jail-evasion-hierarchy-db`** (`checkModerationTarget()` in `utils/permissions.js`, called by the three commands before any change. Equal positions are refused; the guild owner and `OWNER_ID` skip the position comparison but not the bot-capability check. `/free` and `/warn` still have no hierarchy check; see N7.)
 
 - **What goes wrong:** the caller's highest role is never compared with the target's. Any staff member can jail, ban or kick someone ranked above them, as long as the bot's role is high enough.
 - **Fix:** deny when `target.roles.highest.position >= caller.roles.highest.position` (owner exempt), and when the target is the guild owner.

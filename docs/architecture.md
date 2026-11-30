@@ -39,7 +39,8 @@ flowchart TD
     D --> E["Scan commands/&lt;folder&gt;/*.js<br/>build client.commands and REST payload"]
     E --> F["loadEvents(client)<br/>(handlers/eventHandler.js)"]
     F --> G["connectMongo()"]
-    G --> H["mongoose.connect(MONGO_URI)"]
+    G --> H["connectMongoWithRetry(MONGO_URI)<br/>5 attempts, waits 5/10/20/40 s"]
+    H -- all attempts failed --> Y["throw → exit(1)<br/>no Discord login"]
     H --> I["hello: check replica set / mongos"]
     I --> J["prefixService.load()<br/>afkService.load()"]
     J --> K["client.login(DISCORD_TOKEN)"]
@@ -56,11 +57,11 @@ What happens, step by step:
 2. It creates the discord.js `Client` with the intents `Guilds`, `GuildMembers`, `GuildMessages` and `MessageContent`.
 3. It loads commands (see below) and stores them in `client.commands`.
 4. It calls `loadEvents(client)`, which attaches every event listener. This happens before login, so no early event is missed.
-5. `connectMongo()` connects to MongoDB, checks for transaction support, loads the prefix and AFK caches, and then calls `client.login()`. If the database connection fails, the error is logged and startup continues. If `client.login()` fails (for example an invalid token), the `.catch` at the end of `index.js` logs it and exits with code 1, so a process manager can restart the bot.
+5. `connectMongo()` connects to MongoDB (with retries, see [Database connection](#database-connection)), checks for transaction support, loads the prefix and AFK caches, and then calls `client.login()`. If MongoDB is still unreachable after all retries, `connectMongo()` rejects before `client.login()`, so the bot never comes online without a database. That rejection, like a failed `client.login()` (for example an invalid token), the `.catch` at the end of `index.js` logs it and exits with code 1, so a process manager can restart the bot.
    Before any of this, `index.js` registers a `process.on('unhandledRejection')` logger. A rejected promise that nobody awaited or caught (a failed DM, a deleted channel) is printed with the `[unhandledRejection]` prefix instead of stopping the process. There is no `uncaughtException` handler.
 6. When the gateway is ready, `client.once('ready')` in `index.js` posts a status embed to `LOG_CHANNEL_ID`, sets the presence, and registers the slash commands in the guild `GUILD_ID`. Other `ready` listeners (for example `events/youtubeVideos.js`) also run, and `events/moderationScheduler.js` (on `clientReady`) starts `services/moderationScheduler.js`, which releases expired jails and lifts expired temporary bans once a minute (see [moderation.md](./moderation.md)). `'ready'` is the deprecated name of `clientReady` in discord.js 14.27: it still fires (with a one-time `DeprecationWarning`) but will not in v15. `Partials` is imported in `index.js` but unused, because the `partials` option is commented out; see [audit-logs.md](./audit-logs.md) for what that means for message audit.
 
-There is no `npm start` script. Run the bot with `node index.js`.
+Run the bot with `npm start` (which runs `node index.js`) from the repository root. `npm run ci` runs the syntax, forbidden-file and smoke checks.
 
 ## Command loading and registration
 
@@ -100,8 +101,10 @@ Event files are not recursive: only those two folders are scanned.
 
 ## Database connection
 
-- `index.js` calls `mongoose.connect(config.MONGO_URI, { serverSelectionTimeoutMS: 10000 })`.
-- After connecting it runs the `hello` command. If the deployment is a replica set or a mongos router, it logs that transactions are supported. If it is a standalone server, it logs a warning. The economy and betting services use transactions, so they fail on a standalone server.
+- `index.js` calls `connectMongoWithRetry(config.MONGO_URI)`, which runs `mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 })` up to 5 times, waiting 5, 10, 20 and 40 s between attempts. Each failure is logged; the `querySrv` hint (see [configuration.md](./configuration.md#querysrv-erefused-_mongodb_tcpcluster)) is logged at most once. Worst case about 2 minutes (5 × 10 s timeouts + 75 s of waits).
+- If every attempt fails, the last error is thrown and the `.catch` at the end of `index.js` exits with code 1. **The host must run the bot under a process manager** (pm2, systemd `Restart=always`, Docker `restart: unless-stopped`), or it stays down until someone starts it.
+- Only the first connection is retried by this code. After that, mongoose reconnects by itself. `index.js` registers `disconnected` and `reconnected` listeners once, after the first connect, so outages show up in the log (`MongoDB desconectado` / `MongoDB reconectado`). While disconnected, model calls buffer and then time out, and the moderation scheduler skips its ticks (see [moderation.md](./moderation.md) section 4.3).
+- After connecting it runs the `hello` command (in its own try/catch: a failure is only logged, because the connection is already up). If the deployment is a replica set or a mongos router, it logs that transactions are supported. If it is a standalone server, it logs a warning. The economy and betting services use transactions, so they fail on a standalone server.
 - Prefixes and AFK state are loaded into in-memory caches (`services/prefixService.js`, `services/afkService.js`) at startup. Writes go to MongoDB and update the cache.
 - Schemas are in `models/`. The main ones are `walletSchema`, `economyLedgerSchema`, `betMarketSchema`, `wagerSchema`, `warnSchema`, `jailSchema`, `tempBanSchema`, `afkSchema`, `prefixSchema`, `welcomeSchema` and `messageSchema`.
 
@@ -169,4 +172,4 @@ These were noticed while documenting. They are not fixed here. The full, priorit
 - `events/errorCreate.js` has a hardcoded channel ID instead of a config key.
 - `utils/auditHelper.js` caches audit-log pages per guild without the action type, so a lookup can reuse entries fetched for another action type within 1.2 s.
 - `utils/interactionCompat.js` drops `ephemeral`, so ephemeral replies from prefix commands are public.
-- If MongoDB is unreachable, `index.js` continues and logs in anyway, even though its comments say the bot should not accept commands without a database.
+- ~~If MongoDB is unreachable, `index.js` continues and logs in anyway.~~ Fixed in `fix/jail-evasion-hierarchy-db`: it retries and then exits (H12).

@@ -6,6 +6,7 @@
  *             MOD_ROLES from config.json is NOT checked.
  *
  * Behavior:
+ *  - The target must be in the guild (members.fetch(), cache first) and pass checkModerationTarget() (kick action).
  *  - Optionally bulk-deletes the target's recent messages in the CURRENT channel (last 100 scanned).
  *  - Calls member.kick(reason). No DM is sent to the user and nothing is logged to LOG_CHANNEL_ID.
  *  - Kick does not create a Jail or Warn record.
@@ -14,6 +15,7 @@
  */
 const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const { truncate } = require('../../utils/format');
+const { checkModerationTarget, fetchTargetMember } = require('../../utils/permissions');
 
 module.exports = {
     /**
@@ -52,7 +54,8 @@ module.exports = {
             }
 
             const user = interaction.options.getUser('usuario');
-            const member = interaction.guild.members.cache.get(user.id);
+            /* Cache first, then the API. Users outside the server are null; other lookup errors (network) throw into the catch below. */
+            const member = await fetchTargetMember(interaction.guild, user.id);
             const reason = interaction.options.getString('razon') || 'No especificada';
             const deleteMessages = interaction.options.getInteger('borrar_mensajes') || 0;
 
@@ -61,6 +64,10 @@ module.exports = {
             }
 
             if (!member) return interaction.reply({ content: '❌ Usuario no encontrado.', ephemeral: true });
+
+            /* Role hierarchy, owner and bot-capability checks. Runs before any message is deleted and before the kick. */
+            const hierarchy = checkModerationTarget(interaction.member, member, { action: 'kick' });
+            if (!hierarchy.ok) return interaction.reply({ content: `❌ ${hierarchy.reason}`, ephemeral: true });
 
             // Borrar mensajes si se especifica
             /*

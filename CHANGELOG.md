@@ -26,6 +26,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `.env.example` with the three required variables, for new developers.
 - Persisted moderation scheduler (`services/moderationScheduler.js`, started by `events/moderationScheduler.js` when the bot is ready). Once a minute it releases jails whose `liberacion` has passed and lifts temporary bans whose `expiresAt` has passed, so both survive restarts. Temporary bans are stored in the new `TempBan` collection (`models/tempBanSchema.js`). See C4.
 - A `process.on('unhandledRejection')` logger in `index.js`, so a failed Discord call that nobody awaited is logged instead of stopping the bot (H1).
+- `events/jailRejoin.js`: when a member with an active jail rejoins the server, the jail roles are put back and a notice is posted to `LOG_CHANNEL_ID` (a warning notice if the roles could not be set). A second check 15 s later removes roles another bot added after the join. See N3.
+- MongoDB `disconnected` / `reconnected` events are logged after startup, so an outage is visible in the console (H12).
 - `MONGO_DNS_SERVERS` (optional, comma-separated IPs) sets the DNS servers used for the MongoDB `mongodb+srv://` lookup, for networks whose router DNS refuses SRV queries. See `docs/configuration.md`.
 
 ### Changed
@@ -39,7 +41,10 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `/jail` checks the input and builds the reply before changing roles or the database, and undoes the database change if the role change fails.
 - Ticket creation (`events/selectMenuInteraction.js`) defers the reply first, so slow channel creation no longer times out, and failures are reported to the user. Ticket buttons report errors instead of failing silently.
 - `/say`, `/report` and `/set_tickets_config` only confirm after the message or panel was actually sent.
-- A failed `client.login()` at startup (for example an invalid token) now exits with code 1, so a process manager restarts the bot. A failed MongoDB connection is still only logged (H12).
+- A failed `client.login()` at startup (for example an invalid token) now exits with code 1, so a process manager restarts the bot. A failed MongoDB connection now also stops the bot, after retries (next entry, H12).
+- Startup retries the MongoDB connection 5 times (waits of 5, 10, 20 and 40 s; about 2 minutes at most) and then exits with code 1 instead of logging in without a database. The `querySrv` hint is logged once (H12).
+- The moderation scheduler skips its ticks while MongoDB is disconnected and logs one line when it pauses and one when it resumes, instead of an error every minute.
+- `/jail`, `/ban` and `/kick` look the target up with `members.fetch()` (cache first, then the API), so a raw user ID of an uncached member works in prefix mode. Only Unknown Member / Unknown User count as "not in the server"; any other lookup error gives the generic error reply (M13, partly).
 - `ms` is now declared in `package.json` (it was used by `/ban` but only installed as a dependency of other packages).
 
 ### Fixed
@@ -49,6 +54,7 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `/free` and automatic releases restore the roles before deleting the jail record, so a failed restore is retried instead of losing the saved roles. Saved roles that were deleted or that the bot cannot assign are skipped (C6).
 - The unban notice for expired temporary bans is posted to `LOG_CHANNEL_ID` again (H2).
 - Discord calls in `index.js`, `events/errorCreate.js`, `events/guildMemberAdd.js`, `events/interactionCreate.js`, the ticket events and the moderation commands are awaited or caught, so a closed DM, deleted channel or missing permission no longer crashes the bot (H1).
+- A jailed member can no longer escape the jail by leaving and rejoining: the jail roles are re-applied on join while the sentence is still running (N3).
 - A failed `mongodb+srv://` lookup (`querySrv` error) now logs a hint pointing to `MONGO_DNS_SERVERS` and `docs/configuration.md`.
 
 ### Security
@@ -58,12 +64,14 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `/jail` now checks staff in code (the owner or a `MOD_ROLES` role). Before, Discord's Moderate Members permission was the only check, and prefix mode did not apply that either. It now needs both, so a member with Moderate Members (or Administrator) but no staff role can no longer jail.
 - Prefix commands (`<prefix>command`) now apply each command's default member permissions, as slash commands already did.
 - `/say` only lets callers with Mention Everyone ping `@everyone`, `@here` and roles through the bot. Other staff get user mentions only.
+- `/jail`, `/ban` and `/kick` check role hierarchy before doing anything (`checkModerationTarget()` in `utils/permissions.js`): no self-targeting, the server owner can never be targeted, and the target's highest role must be strictly below the caller's (the server owner and `OWNER_ID` skip this comparison). The bot also refuses up front when its own role cannot act on the target. Before, any staff member could act on someone ranked above them (P1).
 - Moderation commands use one staff check (`isStaff`, owner included). The `/warn` and `/removewarn` denials are now ephemeral. `/seejail` checks before deferring, so a non-staff member gets the denial instead of an error (slash only; prefix `/seejail` still fails, see H7).
 
 ### Deploy notes
 
 - Temporary bans made before this deploy have no `TempBan` record and will not be lifted automatically. Unban them by hand.
 - Jails made before this deploy are released by the scheduler on its first pass if their time has already passed.
+- The bot now exits (code 1) if MongoDB is unreachable at startup, after about 2 minutes of retries. Run it under a process manager on the host (pm2, a systemd unit with `Restart=always`, or a Docker restart policy) so it is started again; without one it stays down.
 - `/jail`, `/ban`, `/kick` and `/warn` options changed. `index.js` re-registers the slash commands in `GUILD_ID` on every start, so no manual step is needed.
 
 ## 2026-11-29
