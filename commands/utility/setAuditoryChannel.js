@@ -9,21 +9,16 @@
  * in the chosen channel.
  *
  * Behavior: checks the channel type (text only, set in the option), checks the bot's permissions
- * there, then writes AUDITORY_CHANNEL_ID into config.json on disk. The audit code reads the value
- * from its own in-memory copy of config.json (utils/auditHelper.js and events/auditored/*), which
- * this command does not refresh: it edits a separate JSON.parse copy, not the cached require() object.
- * The new channel takes effect only after a restart (verified).
+ * there, then saves AUDITORY_CHANNEL_ID with updateConfig() (utils/configStore.js). That writes
+ * config.json and updates the cached config object, so the audit code (utils/auditHelper.js and
+ * events/auditored/*) uses the new channel at once, without a restart.
  *
  * Database: none. Only config.json is modified.
  */
 const { SlashCommandBuilder } = require('@discordjs/builders');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
-const fs = require('fs');
-const path = require('path');
 const { canManageGuild } = require('../../utils/permissions');
-
-/* Absolute path built from __dirname, so the file is found regardless of the working directory. */
-const CONFIG_PATH = path.join(__dirname, '..', '..', 'config.json');
+const { updateConfig } = require('../../utils/configStore');
 
 module.exports = {
     /* Slash definition: one required channel option "canal", limited to text channels. */
@@ -57,6 +52,11 @@ module.exports = {
         }
 
         const channel = interaction.options.getChannel("canal");
+        /* addChannelTypes only restricts the slash picker. In prefix mode the option can be a role, a voice channel or an
+           uncached placeholder without a type or permissionsFor(), so it is checked here before anything is saved. */
+        if (!channel || channel.type !== ChannelType.GuildText || typeof channel.permissionsFor !== 'function') {
+            return interaction.reply({ content: '❌ Tenés que indicar un canal de texto de este servidor.', flags: [64] });
+        }
         /* Checks the bot's own permissions in the target channel. The caller's permissions are not checked. */
         const permisos = channel.permissionsFor(interaction.guild.members.me);
         if (!permisos?.has(['ViewChannel', 'SendMessages'])) {
@@ -64,12 +64,8 @@ module.exports = {
         }
 
         try {
-            // Antes usaba '../../config.json', que se resuelve contra el cwd del
-            // proceso y no contra este archivo: por eso nunca se guardaba.
-            const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-            /* Rewrites the whole config.json with 4-space indentation. The running process keeps its cached copy until restart. */
-            config.AUDITORY_CHANNEL_ID = channel.id;
-            fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 4), 'utf8');
+            /* Saves to config.json and to the cached object, so the change applies immediately. */
+            await updateConfig({ AUDITORY_CHANNEL_ID: channel.id });
         } catch (err) {
             console.error('No se pudo actualizar config.json:', err);
             return interaction.reply({ content: '❌ No se pudo cambiar el canal para los logs. Revisá permisos de escritura en el archivo config.json.', flags: [64] });

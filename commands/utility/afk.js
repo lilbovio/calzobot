@@ -36,7 +36,7 @@ module.exports = {
      * @throws {Error} If the database write fails. The caller (events/interactionCreate.js or the prefix handler) sends a generic error reply.
      */
     async execute(interaction) {
-        /* An empty value falls back to the default reason. The slice is a safeguard for prefix use: the compatibility layer does not enforce setMaxLength. */
+        /* An empty value falls back to the default reason. The slice is a second guard: both slash and prefix mode already enforce setMaxLength. */
         const reason = (interaction.options.getString('razon') || 'Sin razón').slice(0, 300);
         await afkService.set(interaction.user.id, reason);
 

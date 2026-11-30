@@ -111,11 +111,15 @@ Severity:
 
 ### H4. `/set_tickets_config` writes the config outside the repository (Verified)
 
+**Status: fixed in `fix/config-writes-prefix-validation`** (`updateConfig()` in the new `utils/configStore.js`: path from `__dirname`, re-reads the file and changes only the given key, temp file + rename, and updates the cached config object. Line numbers below refer to the old code. A stray copy left by the old code must still be deleted by hand; see M12. Per-guild storage in MongoDB is still open, see N13.)
+
 - **Where:** `commands/utility/setTicketsConfig.js:74`.
 - **What goes wrong:** `'../../config.json'` resolves against `process.cwd()`. With `node index.js` run from the repo root it writes `<repo>/../../config.json`, a folder that exists, so the write **succeeds**: a full copy of the config (all IDs) is left outside the repo, and the project file is never updated. `TICKETS_CATEGORY_ID` is not in the project `config.json`, so after every restart tickets are created with no category until the command is run again. The write serializes the cached config object, so once the path is fixed it would also undo any `/set_auditory_channel` change made since startup.
 - **Fix:** write to `path.join(__dirname, '..', '..', 'config.json')` after re-reading the file from disk (merge only the changed key). Better: store per-guild settings in MongoDB.
 
 ### H5. `/set_auditory_channel` needs a restart to take effect (Verified)
+
+**Status: fixed in `fix/config-writes-prefix-validation`** (saved with `updateConfig()`, which also updates the cached `require('config.json')` object read by `utils/auditHelper.js` and the listeners. `index.js` keeps its own startup snapshot, which does not use `AUDITORY_CHANNEL_ID`.)
 
 - **Where:** `commands/utility/setAuditoryChannel.js:61-64`, `utils/auditHelper.js:7,24-25`.
 - **What goes wrong:** the command edits a fresh `JSON.parse` copy and writes it to disk. `auditHelper.js` and the listeners hold the cached `require('../config.json')` object, which is not touched. Audit embeds keep going to the old channel until restart, while the user is told the change is done.
@@ -155,7 +159,7 @@ Severity:
 
 ### H11. Long reasons break moderation after the action is done (Verified)
 
-**Status: partially fixed in `fix/moderation-reliability`** (`setMaxLength(500)` on `/jail`, `/ban`, `/kick` and `/warn` reasons, `truncate()` in their embeds, and `/seewarns` stays within the field and size limits. Still open: the prefix versions do not enforce `max_length` (see N1), so prefix reasons can still be longer than 500 characters; the embeds cope, but `/ban` and `/kick` pass the reason to Discord's audit log, which accepts at most 512 characters.)
+**Status: partially fixed in `fix/moderation-reliability`** (`setMaxLength(500)` on `/jail`, `/ban`, `/kick` and `/warn` reasons, `truncate()` in their embeds, and `/seewarns` stays within the field and size limits. Still open: the prefix versions do not enforce `max_length` (see N1), so prefix reasons can still be longer than 500 characters; the embeds cope, but `/ban` and `/kick` pass the reason to Discord's audit log, which accepts at most 512 characters.) The prefix part is fixed in `fix/config-writes-prefix-validation` (N1): prefix reasons are limited to 500 characters too.
 
 - **Where:** `commands/moderation/jail.js:143` (reason as embed field value, before the timer at `:159`), `commands/moderation/warn.js:72` (after `Warn.create`), `commands/moderation/seewarns.js:60` (reason as field **name**, max 256).
 - **What goes wrong:** the string options have no `setMaxLength`, so Discord allows up to 6000 characters. `EmbedBuilder.addFields` throws for a field value over 1024 or a name over 256 (checked on the installed discord.js). `/jail` with a reason over 1024 characters has already replaced the roles and saved the record, then throws before `setTimeout`: **the user is never released automatically.** `/warn` saves the warning and then reports an error. `/seewarns` fails for any user with a warning reason over ~250 characters.
@@ -247,6 +251,8 @@ Severity:
 
 ### M12. `/set_tickets_config` writes a copy of the config outside the repo
 
+**Status: cause fixed in `fix/config-writes-prefix-validation`** (H4). A copy written before the fix stays on the host until it is deleted by hand.
+
 - Covered by H4. Listed here as a privacy note: the stray file contains all server IDs; check for and delete it after any use of the command.
 
 ### M13. Cache-only member lookups in prefix mode (Verified)
@@ -266,6 +272,8 @@ Severity:
 ### N1. Prefix commands skip `max_length` and integer choices (Verified)
 
 Found while reviewing `fix/moderation-reliability`.
+
+**Status: fixed in `fix/config-writes-prefix-validation`** (`coerce()` applies choices to integer and number options, by value or by name, with a value match taking precedence; enforces `min_length` / `max_length` on strings, counted in code points, including the last option that takes the rest of the message; accepts only plain decimal numbers; an empty numeric value counts as missing. Channel types are still not checked; see N14.)
 
 - **Where:** `utils/interactionCompat.js`, `coerce()`.
 - **What goes wrong:** the prefix layer checks choices only for string options, and never checks `max_length`. A prefix `/ban` could pass any `borrar_mensajes` value (`ban.js` now rejects values outside the four choices itself), and prefix reasons are not limited to 500 characters.
@@ -366,6 +374,22 @@ Found while reviewing `fix/privacy-tickets-say`.
 
 - **What goes wrong:** (a) the author of a stored copy is looked up with `guild.members.fetch()`, so a message from someone who has left shows no author name (the footer still has the ID). (b) The TTL counts from when the copy was stored, not from the last edit. (c) `messageID` has a plain index, not a unique one, so a repeated `messageCreate` still inserts a duplicate (L16). (d) Deletes and edits of messages with no stored copy are not logged at all (bot messages, messages older than 14 days, messages sent while the bot was offline).
 - **Fix:** (a) fall back to `client.users.fetch()`. (b)/(d) acceptable by design. (c) remove duplicates, then make the index unique.
+
+### N13. Runtime settings live in a git-tracked `config.json`
+
+Found while reviewing `fix/config-writes-prefix-validation`.
+
+- **Where:** `utils/configStore.js`, `commands/utility/setTicketsConfig.js`, `commands/utility/setAuditoryChannel.js`.
+- **What goes wrong:** (a) `TICKETS_CATEGORY_ID` and `AUDITORY_CHANNEL_ID` are written into a file that git tracks, so a deploy that resets or pulls `config.json` loses them or conflicts with them. (b) The values are global, not per guild; the bot is effectively single-guild. (c) `index.js` builds its own snapshot of `config.json` at startup, which `updateConfig()` does not update; today it only reads keys that are never written at runtime, but a future runtime key read through that snapshot would need a restart. (d) A manual edit of `config.json` while the bot runs is not seen by the cached object, and the next `updateConfig()` writes the edited disk content back while the cache keeps the old values for the other keys.
+- **Fix:** move per-guild settings to MongoDB, or at least keep runtime values in an untracked file next to `config.json`.
+
+### N14. Prefix-layer validation gaps after N1
+
+Found while reviewing `fix/config-writes-prefix-validation`.
+
+- **Where:** `utils/interactionCompat.js` `coerce()`, `commands/utility/setTicketsConfig.js`.
+- **What goes wrong:** (a) `channel_types` is not applied in prefix mode, so a command must check the channel type itself (`/set_auditory_channel` and `/set_tickets_config` do). (b) Ephemeral replies are still public in prefix mode (H6), including the new error replies of the two `set_*` commands. (c) `/set_tickets_config` saves the category before posting the panel and does not check the bot's permissions in the current channel first, so a missing Send Messages / Embed Links permission gives "La categoría se guardó, pero no pude enviar el panel" instead of a refusal before saving.
+- **Fix:** (a) check `option.channel_types` against `channel.type` in `coerce()`. (c) check `permissionsFor(guild.members.me)` on the current channel before saving.
 
 ---
 

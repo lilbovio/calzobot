@@ -9,6 +9,7 @@ The `utils/` folder holds helper modules shared by commands and events. None of 
 | [`auditHelper.js`](#audithelperjs) | Finds who performed a guild action and sends audit embeds | `events/auditored/*.js` |
 | [`interactionCompat.js`](#interactioncompatjs) | Runs slash-command definitions from prefix messages | `index.js` (for commands without `executeMessage`) |
 | [`dbReady.js`](#dbreadyjs) | Tells whether MongoDB is connected right now, and the reply to give when it is not | `commands/moderation/*`, `events/jailRoleGuard.js` |
+| [`configStore.js`](#configstorejs) | Saves keys to `config.json` at runtime and updates the cached config object | `commands/utility/setAuditoryChannel.js`, `commands/utility/setTicketsConfig.js` |
 | `economyErrors.js` | Maps economy error codes to messages. Not documented here. | `commands/economy/*` |
 
 ## format.js
@@ -95,6 +96,31 @@ if (!isDbReady()) {
 }
 ```
 
+## configStore.js
+
+Runtime writes to the project `config.json`. Every module that does `require('../config.json')` gets the same cached object; `updateConfig()` writes the file and then assigns the new values to that object, so they apply at once without a restart.
+
+| Export | Signature | Behavior |
+| --- | --- | --- |
+| `updateConfig` | `updateConfig(changes) => Promise<void>` | `changes` is a plain object of key to value. Re-reads `config.json` from disk (path from `__dirname`), applies only those keys, writes `config.json.tmp` and renames it over `config.json` (3 attempts, 100 ms apart, on `EPERM`/`EBUSY`/`EACCES`), then updates the cached object. Calls are queued, so two saves at the same time cannot lose each other's change. Rejects on a non-object argument, a read/parse error or a write error; the cached object is then unchanged. |
+
+Details:
+
+- The cached object is never serialized. The file is built from the disk copy plus `changes`, so values added to the cached object at runtime cannot leak into the file. (`index.js` puts `TOKEN` and `MONGO_URI` on its own copy, not on the cached object.)
+- Formatting is kept. For a key whose old and new values are a string, number, boolean or `null`, only the value text is replaced; a new key is appended before the closing brace with the file's indentation. The result is parsed and compared with the expected content before it is used. Otherwise (nested values, an unusual layout) the whole file is rewritten with `JSON.stringify`, using the indentation, line ending (CRLF or LF), trailing newline and BOM detected from the file.
+- Manual edits to `config.json` while the bot runs are kept on disk by the next save, but the cached object only sees the keys passed to `updateConfig()`.
+
+```js
+const { updateConfig } = require('../../utils/configStore');
+
+try {
+    await updateConfig({ TICKETS_CATEGORY_ID: category.id });
+} catch (err) {
+    console.error('No se pudo guardar config.json:', err);
+    return interaction.reply({ content: '❌ No se pudo guardar la configuración.', flags: [64] });
+}
+```
+
 ## auditHelper.js
 
 Support code for the audit-log feature in `events/auditored/`. The flow is:
@@ -153,7 +179,7 @@ Lets a command written for slash commands also run from a normal message. The mo
 
 - reads the option definitions from the command's `data` (the slash-command JSON);
 - parses the text after the command name. Tokens of the form `name:value` (or `name=value`) bind to options by name. Other tokens fill the first unassigned option. The last free-text option absorbs the remaining words;
-- validates and converts each value the way Discord does (strings with choices, integers with min/max, booleans in Spanish or English, user and channel mentions);
+- validates and converts each value the way Discord does: choices on string, integer and number options (by value or by name, case-insensitive; an exact value match wins over a name match), `min_length`/`max_length` on strings (counted in code points, also for the last option that takes the rest of the message), plain decimal numbers only (`0x10`, `1e3` and `Infinity` are rejected) with integer and `min_value`/`max_value` checks, booleans in Spanish or English, user and channel mentions. An empty value (`monto:`) counts as missing, for numbers too. For numeric choices the error lists `name (value)`;
 - returns an object with the same methods the commands use (`reply`, `deferReply`, `editReply`, `followUp`, `options.getString`, `options.getUser`, and so on).
 
 Errors are returned as Spanish messages plus a usage line in the form `Uso: \`c!<command> <option>:<texto> ...\``.
@@ -183,7 +209,7 @@ Limitations, from the code:
 
 - `ephemeral` and `flags` (including `flags: [64]` / `MessageFlags.Ephemeral`) are removed from replies by `normalizePayload`, so ephemeral responses are public in prefix mode (verified for `/setprefix`, `/say`, `/help` and every other command).
 - `editReply()` is implemented as `message.edit()` on the **user's** message. Discord does not let a bot edit another user's message, so any command that defers and then edits (today `/seejail`) fails in prefix mode.
-- `setDefaultMemberPermissions` is applied: `createMessageHandler` checks it before `execute()` (see `hasDefaultMemberPermissions`). Other Discord-side checks that the slash path gets for free are not applied: `setMinLength`/`setMaxLength`, `addChannelTypes` and autocomplete. Commands must still check permissions in code (see `/jail` in [moderation.md](./moderation.md)).
+- `setDefaultMemberPermissions` is applied: `createMessageHandler` checks it before `execute()` (see `hasDefaultMemberPermissions`). Other Discord-side checks that the slash path gets for free are not applied: `addChannelTypes` (a command that restricts channel types must check `channel.type` itself, as `/set_auditory_channel` does) and autocomplete. `setMinLength`/`setMaxLength` and numeric choices are applied (N1). Commands must still check permissions in code (see `/jail` in [moderation.md](./moderation.md)).
 - Users, channels and roles are resolved from the cache only. A raw ID that is not cached becomes a plain stub object (`{ id, username, ... }` or `{ id, name, toString }`) without discord.js methods.
 - `getAttachment()` always returns `null`.
 - `createMessageHandler` requires `services/prefixService` inside the handler instead of at the top of the file. There is no circular dependency behind this (`prefixService` only requires its model and `config.json`), and Node's module cache returns the same instance either way, so it is a style choice with no effect.
