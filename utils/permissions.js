@@ -4,7 +4,7 @@
  * canManageGuild() checks the Manage Server permission (used by the server configuration commands).
  * hasDefaultMemberPermissions() applies a command's default_member_permissions value; Discord enforces that
  * value only for slash commands, so utils/interactionCompat.js calls it for prefix commands.
- * checkModerationTarget() applies the role-hierarchy rules to /jail, /ban and /kick (owner, self, role position, bot capability);
+ * checkModerationTarget() applies the role-hierarchy rules to /jail, /free, /warn, /ban and /kick (owner, self, role position, bot capability);
  * fetchTargetMember() looks up their target and treats only "not a member" answers as absent.
  */
 const config = require('../config.json');
@@ -93,7 +93,46 @@ function hasDefaultMemberPermissions(member, command) {
 const UNVERIFIED_ROLES = 'No pude verificar los roles de ese usuario. Inténtalo de nuevo.';
 
 /* Bot-capability getter that each moderation action needs on the target member (rule f of checkModerationTarget). */
-const ACTION_CAPABILITY = { jail: 'manageable', ban: 'bannable', kick: 'kickable' };
+const ACTION_CAPABILITY = { jail: 'manageable', ban: 'bannable', kick: 'kickable', free: 'manageable' };
+
+/**
+ * Returns the highest role position of a target member, for the role-hierarchy comparison in checkModerationTarget().
+ * With no options, this is the member's own highest role (roles.highest), as before. With options, the roles are read
+ * from roles.cache: roles listed in ignoreRoleIds are skipped, and the roles listed in extraRoleIds (looked up in
+ * guild.roles.cache, IDs not in the cache or in ignoreRoleIds are skipped) are added. Fails closed (null) when the
+ * member's role cache, or the guild role cache needed for extraRoleIds, is missing.
+ * @param {import('discord.js').GuildMember|object} target Member whose roles are compared.
+ * @param {string[]} ignoreRoleIds Role IDs that do not count (the jail role).
+ * @param {string[]} extraRoleIds Extra role IDs whose positions count (saved rolesPrevios of a jailed member).
+ * @returns {number|null} The highest position, or 0 when no role counts. null when the role data is missing, so the
+ *          caller can fail closed.
+ */
+function targetHighestPosition(target, ignoreRoleIds, extraRoleIds) {
+    if (ignoreRoleIds.length === 0 && extraRoleIds.length === 0) {
+        const top = target.roles?.highest?.position;
+        return typeof top === 'number' ? top : null;
+    }
+
+    const cache = target.roles?.cache;
+    if (!cache || typeof cache.values !== 'function') return null;
+
+    let top = 0;
+    for (const role of cache.values()) {
+        if (ignoreRoleIds.includes(role.id)) continue;
+        if (typeof role.position === 'number' && role.position > top) top = role.position;
+    }
+
+    /* The ignore list applies to the extra IDs too: rolesPrevios can hold the jail role if the member had it before. */
+    const guildRoles = target.guild?.roles?.cache;
+    if (extraRoleIds.length > 0 && typeof guildRoles?.get !== 'function') return null;
+    for (const id of extraRoleIds) {
+        if (ignoreRoleIds.includes(id)) continue;
+        const role = guildRoles.get(id);
+        if (role && typeof role.position === 'number' && role.position > top) top = role.position;
+    }
+
+    return top;
+}
 
 /**
  * Checks whether the invoking member may run a moderation action against a target member. Rules, in order:
@@ -101,19 +140,29 @@ const ACTION_CAPABILITY = { jail: 'manageable', ban: 'bannable', kick: 'kickable
  *  b) the target is the actor: refused;
  *  c) the target is the guild owner: refused;
  *  d) the actor is the guild owner or config.OWNER_ID: the role comparison (e) is skipped;
- *  e) the target's highest role is at or above the actor's highest role: refused;
+ *  e) the target's highest role is at or above the actor's highest role: refused. The target's highest role is
+ *     computed with options.ignoreRoleIds and options.extraRoleIds (see targetHighestPosition());
  *  f) the bot cannot act on the target (see options.action): refused. Rule f also applies to owners, since it is
  *     about the bot, not the actor.
  * Fails closed: when rule e needs role positions that are missing (raw or partial objects), the action is refused.
  * @param {import('discord.js').GuildMember|null} actor Member who runs the command.
  * @param {import('discord.js').GuildMember|null} target Member the action applies to, or null when the user is not in the server.
- * @param {{ action?: 'jail'|'ban'|'kick' }} [options] Selects rule f: 'jail' checks target.manageable, 'ban' target.bannable,
- *        'kick' target.kickable. Without a known action, rule f is skipped.
+ * @param {{ action?: 'jail'|'ban'|'kick'|'free', ignoreRoleIds?: string[], extraRoleIds?: string[] }} [options]
+ *        action selects rule f: 'jail' checks target.manageable, 'ban' target.bannable, 'kick' target.kickable,
+ *        'free' target.manageable. Without a known action, rule f is skipped.
+ *        ignoreRoleIds (default []): role IDs that do not count when computing the target's highest position, also when
+ *        listed in extraRoleIds (/jail and /free pass the jail role). null counts as an empty list.
+ *        extraRoleIds (default []): role IDs whose positions DO count, looked up in target.guild.roles.cache (the saved
+ *        rolesPrevios of a jailed member). IDs not in the cache are skipped.
+ *        With neither list given, rule e uses the target's highest role, as before.
  * @returns {{ ok: true } | { ok: false, reason: string }} ok: true when the action may proceed. Otherwise reason is the
  *          Spanish message to show the user.
  */
-function checkModerationTarget(actor, target, { action } = {}) {
+function checkModerationTarget(actor, target, { action, ignoreRoleIds, extraRoleIds } = {}) {
     if (!target) return { ok: true };
+    /* null or other non-array values count as empty lists. */
+    ignoreRoleIds = Array.isArray(ignoreRoleIds) ? ignoreRoleIds : [];
+    extraRoleIds = Array.isArray(extraRoleIds) ? extraRoleIds : [];
     if (!actor) return { ok: false, reason: UNVERIFIED_ROLES };
 
     const denied = reason => ({ ok: false, reason });
@@ -124,8 +173,8 @@ function checkModerationTarget(actor, target, { action } = {}) {
     const isOwner = actor.id === config.OWNER_ID || actor.id === actor.guild?.ownerId;
     if (!isOwner) {
         const actorTop = actor.roles?.highest?.position;
-        const targetTop = target.roles?.highest?.position;
-        if (typeof actorTop !== 'number' || typeof targetTop !== 'number') return denied(UNVERIFIED_ROLES);
+        const targetTop = targetHighestPosition(target, ignoreRoleIds, extraRoleIds);
+        if (typeof actorTop !== 'number' || targetTop === null) return denied(UNVERIFIED_ROLES);
         if (targetTop >= actorTop) return denied('No puedes moderar a alguien con un rol igual o superior al tuyo.');
     }
 

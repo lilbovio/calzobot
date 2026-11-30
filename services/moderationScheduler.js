@@ -16,6 +16,7 @@
  *  - applyJailState(member, record): puts a jailed member back into the jail roles; used by
  *    events/jailRejoin.js when a jailed member rejoins.
  *  - jailRoleIds(hasPersistent) and PERSISTENT_ROLE_ID: the jail role list, shared with jail.js.
+ *  - isReleasing(guildId, userId): true while releaseJail() restores a member's roles; read by events/jailRoleGuard.js.
  *
  * While the database is disconnected, a tick is skipped (one warning when it goes down, one when it is back),
  * so an outage does not produce an error every minute.
@@ -44,6 +45,22 @@ const PERSISTENT_ROLE_ID = '1338628605231501413';
 
 /* True while the scheduler is paused because MongoDB is disconnected. Used to log the pause and the resume once each. */
 let dbPaused = false;
+
+/*
+ * Keys ("guildId:userId") of the releases in progress, from before the roles are restored until the record is deleted.
+ * events/jailRoleGuard.js reads it through isReleasing(), so the role restore of /free is not undone as an "added role".
+ */
+const releasing = new Set();
+
+/**
+ * Tells whether releaseJail() is restoring the roles of a member right now.
+ * @param {string} guildId Guild of the jail.
+ * @param {string} userId Jailed member.
+ * @returns {boolean} true between the start of the role restore and the deletion of the record.
+ */
+function isReleasing(guildId, userId) {
+    return releasing.has(`${guildId}:${userId}`);
+}
 
 /**
  * Returns the role IDs a jailed member must have: the jail role, plus the persistent role when the member keeps it.
@@ -136,14 +153,20 @@ async function releaseJail(guild, record, { reason = 'automatic' } = {}) {
         console.warn(`Jail de ${record.userId} en ${guild.id}: roles no restaurables omitidos:`, record.rolesPrevios.filter(id => !roles.includes(id)));
     }
 
+    const releaseKey = `${guild.id}:${record.userId}`;
+    releasing.add(releaseKey);
     try {
-        await member.roles.set(roles);
-    } catch (err) {
-        console.error(`No se pudieron restaurar los roles de ${record.userId} en ${guild.id}:`, err);
-        return 'failed';
-    }
+        try {
+            await member.roles.set(roles);
+        } catch (err) {
+            console.error(`No se pudieron restaurar los roles de ${record.userId} en ${guild.id}:`, err);
+            return 'failed';
+        }
 
-    await Jail.deleteOne({ _id: record._id });
+        await Jail.deleteOne({ _id: record._id });
+    } finally {
+        releasing.delete(releaseKey);
+    }
 
     const manual = reason === 'manual';
     await member.send(manual
@@ -245,4 +268,4 @@ function start(client) {
     timer = setInterval(tick, CHECK_INTERVAL_MS);
 }
 
-module.exports = { start, processDue, releaseJail, applyJailState, jailRoleIds, PERSISTENT_ROLE_ID };
+module.exports = { start, processDue, releaseJail, applyJailState, jailRoleIds, isReleasing, PERSISTENT_ROLE_ID };

@@ -15,6 +15,7 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Warn = require('../../models/warnSchema');
 const { isStaff } = require('../../utils/permissions');
+const { isDbReady, DB_UNAVAILABLE } = require('../../utils/dbReady');
 const { truncate } = require('../../utils/format');
 
 /* Discord's per-embed field limit. */
@@ -48,6 +49,11 @@ module.exports = {
         if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
             }
+
+        /* Checked before any database read. */
+        if (!isDbReady()) {
+            return interaction.reply({ content: DB_UNAVAILABLE, ephemeral: true });
+        }
 
         // Buscar warns en la base de datos
         /* Unsorted query. Order is whatever MongoDB returns (normally insertion order). */

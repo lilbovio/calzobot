@@ -8,6 +8,9 @@
  * Behavior:
  *  1. Refuses self-warns.
  *  2. Checks staff (isStaff). The reason is at most 500 characters (setMaxLength), and truncate() guards the embed fields.
+ *     With MongoDB down, DB_UNAVAILABLE is replied at once (utils/dbReady.js).
+ *  2b. Refuses a target that fails checkModerationTarget() (owner, role hierarchy; no bot-capability rule). The jail
+ *     role is ignored and an active Jail record's rolesPrevios count. A user who is not in the server is not checked.
  *  3. Creates a Warns document (userId, guildId, reason, moderatorId, timestamp).
  *  4. Public embed reply in the channel (not ephemeral).
  *  5. DM embed to the warned user; failure is only logged to the console.
@@ -17,8 +20,11 @@
  */
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Warn = require('../../models/warnSchema');
-const { isStaff } = require('../../utils/permissions');
+const Jail = require('../../models/jailSchema');
+const config = require('../../config.json');
+const { isStaff, checkModerationTarget, fetchTargetMember } = require('../../utils/permissions');
 const { truncate } = require('../../utils/format');
+const { isDbReady, DB_UNAVAILABLE } = require('../../utils/dbReady');
 
 module.exports = {
     /**
@@ -52,8 +58,28 @@ module.exports = {
         if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
         }
+        /* Checked before any database write. */
+        if (!isDbReady()) {
+            return interaction.reply({ content: DB_UNAVAILABLE, ephemeral: true });
+        }
 
         try {
+            /*
+             * Role hierarchy check for a member of the server. A user who is not in the server passes (null target).
+             * As in /jail and /free, the jail role does not count, and the saved rolesPrevios of an active Jail record
+             * do, so a jailed member is compared by the roles they had before the jail.
+             */
+            const member = await fetchTargetMember(interaction.guild, user.id);
+            const hierarchyOptions = { ignoreRoleIds: [config.JAIL_ROLE_ID] };
+            if (member) {
+                const jail = await Jail.findOne({ userId: user.id, guildId: interaction.guild.id });
+                if (jail) hierarchyOptions.extraRoleIds = jail.rolesPrevios || [];
+            }
+            const hierarchy = checkModerationTarget(interaction.member, member, hierarchyOptions);
+            if (!hierarchy.ok) {
+                return interaction.reply({ content: `❌ ${hierarchy.reason}`, ephemeral: true });
+            }
+
             /* Saved before the public reply, so a DB failure yields the error branch and no embed. */
             await Warn.create({
                 userId: user.id,

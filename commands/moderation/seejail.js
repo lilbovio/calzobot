@@ -10,6 +10,7 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const Jail = require('../../models/jailSchema');
 const { isStaff } = require('../../utils/permissions');
+const { isDbReady, DB_UNAVAILABLE } = require('../../utils/dbReady');
 
 module.exports = {
     /**
@@ -35,6 +36,11 @@ module.exports = {
          */
         if (!isStaff(interaction)) {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
+        }
+
+        /* Checked before deferReply, so a database outage gets a plain ephemeral reply. */
+        if (!isDbReady()) {
+            return interaction.reply({ content: DB_UNAVAILABLE, ephemeral: true });
         }
 
         /*

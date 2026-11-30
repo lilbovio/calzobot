@@ -8,6 +8,7 @@ The `utils/` folder holds helper modules shared by commands and events. None of 
 | [`permissions.js`](#permissionsjs) | Staff check (owner or `MOD_ROLES`), Manage Server check, and a command's default member permissions | `commands/moderation/*`, `commands/utility/*`, `commands/economy/bet.js`, `utils/interactionCompat.js` |
 | [`auditHelper.js`](#audithelperjs) | Finds who performed a guild action and sends audit embeds | `events/auditored/*.js` |
 | [`interactionCompat.js`](#interactioncompatjs) | Runs slash-command definitions from prefix messages | `index.js` (for commands without `executeMessage`) |
+| [`dbReady.js`](#dbreadyjs) | Tells whether MongoDB is connected right now, and the reply to give when it is not | `commands/moderation/*`, `events/jailRoleGuard.js` |
 | `economyErrors.js` | Maps economy error codes to messages. Not documented here. | `commands/economy/*` |
 
 ## format.js
@@ -58,6 +59,8 @@ Staff checks. Staff are the user with `config.OWNER_ID` and any member with a ro
 | `requireStaff` | `requireStaff(interaction) => true` | Same check, but throws `Error('not_staff')`. Exported but not used anywhere in the repository. |
 | `canManageGuild` | `canManageGuild(interaction) => boolean` | `false` if there is no `interaction.member` or no `permissions` object. `true` for the owner or a member with Manage Server (Administrator implies it). Used by `/set_auditory_channel`, `/set_tickets_config` and `/setwelcome`. |
 | `hasDefaultMemberPermissions` | `hasDefaultMemberPermissions(member, command) => boolean` | Reads the command's `default_member_permissions` (from `command.data.toJSON()` or `command.data`). `true` when none is set, and for the owner. Otherwise `true` only when the member has every permission in the bitfield. `"0"` means administrators only. `false` when a permission is required and the member or `permissions` is missing. Used by `utils/interactionCompat.js` for prefix commands. |
+| `checkModerationTarget` | `checkModerationTarget(actor, target, { action?, ignoreRoleIds?, extraRoleIds? }) => { ok: true } \| { ok: false, reason }` | Role-hierarchy check for `/jail`, `/free`, `/warn`, `/ban` and `/kick`: refuses self, the server owner, a target at or above the caller (skipped for the owner and `OWNER_ID`), and a target the bot cannot act on (`action`: `jail`/`free` manageable, `ban` bannable, `kick` kickable; no action, no bot rule). `ignoreRoleIds` leaves roles out of the target's position (the jail role), `extraRoleIds` adds roles (a jail's `rolesPrevios`). Without either list it uses `roles.highest`, as before. Fails closed when role data is missing. `reason` is the Spanish message to show. See [moderation.md](./moderation.md) section 6.1. |
+| `fetchTargetMember` | `fetchTargetMember(guild, userId) => Promise<GuildMember \| null>` | `members.fetch()` (cache, then the API). `null` for "not a member" (Unknown Member, Unknown User, or a value that is not a snowflake); any other error is thrown. |
 
 ### Example
 
@@ -72,6 +75,25 @@ if (!isStaff(interaction)) {
 ```
 
 Every staff check in the commands goes through `isStaff()`. `ban.js` and `kick.js` do not check `MOD_ROLES` at all and rely on Discord permissions.
+
+## dbReady.js
+
+Database readiness for the moderation commands. After startup, mongoose buffers model calls while disconnected and fails them after 10 s, which is past Discord's 3 s reply limit. Commands call `isDbReady()` before their first database call (and before any `deferReply()`) and reply `DB_UNAVAILABLE` at once.
+
+| Export | Signature | Behavior |
+| --- | --- | --- |
+| `isDbReady` | `isDbReady() => boolean` | `true` only when `mongoose.connection.readyState` is 1 (connected). No query is run. |
+| `DB_UNAVAILABLE` | `string` (constant) | Spanish reply: the database is not available, try again in a few minutes. |
+
+Used by `/jail`, `/free`, `/warn`, `/seejail`, `/jailhistory`, `/seewarns`, `/removewarn`, by `/ban` for temporary bans only, and by `events/jailRoleGuard.js` (which then does nothing).
+
+```js
+const { isDbReady, DB_UNAVAILABLE } = require('../../utils/dbReady');
+
+if (!isDbReady()) {
+    return interaction.reply({ content: DB_UNAVAILABLE, ephemeral: true });
+}
+```
 
 ## auditHelper.js
 

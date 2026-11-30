@@ -27,6 +27,7 @@ const Jail = require('../../models/jailSchema');
 const { isStaff, checkModerationTarget, fetchTargetMember } = require('../../utils/permissions');
 const { truncate } = require('../../utils/format');
 const { jailRoleIds, PERSISTENT_ROLE_ID } = require('../../services/moderationScheduler');
+const { isDbReady, DB_UNAVAILABLE } = require('../../utils/dbReady');
 
 /* Longest allowed sentence: 365 days, in milliseconds. */
 const MAX_JAIL_MS = 365 * 24 * 60 * 60 * 1000;
@@ -65,6 +66,11 @@ module.exports = {
             return interaction.reply({ content: '❌ No tienes permisos para usar este comando.', ephemeral: true });
         }
 
+        /* Checked before any database read or write. */
+        if (!isDbReady()) {
+            return interaction.reply({ content: DB_UNAVAILABLE, ephemeral: true });
+        }
+
         const user = interaction.options.getUser('usuario');
         const tiempoStr = interaction.options.getString('tiempo');
         const razon = interaction.options.getString('razon') || 'No especificada';
@@ -79,13 +85,22 @@ module.exports = {
             return interaction.reply({ content: '❌ No se pudo encontrar al usuario.', ephemeral: true });
         }
 
-        /* Role hierarchy, owner and bot-capability checks. Runs before any database or role change. */
-        const hierarchy = checkModerationTarget(interaction.member, member, { action: 'jail' });
+        const jailRoleId = require('../../config.json').JAIL_ROLE_ID;
+
+        /* The existing Jail record is read before the hierarchy check, because a re-jail also compares the saved rolesPrevios. */
+        const existingJail = await Jail.findOne({ userId: user.id, guildId: interaction.guild.id });
+
+        /*
+         * Role hierarchy, owner and bot-capability checks. Runs before any role or record change. The jail role does not
+         * count. The persistent role does: it is a real role the member held before the jail (it is also in rolesPrevios).
+         * On a re-jail, the saved rolesPrevios count, since the member gets them back on release.
+         */
+        const hierarchyOptions = { action: 'jail', ignoreRoleIds: [jailRoleId] };
+        if (existingJail) hierarchyOptions.extraRoleIds = existingJail.rolesPrevios || [];
+        const hierarchy = checkModerationTarget(interaction.member, member, hierarchyOptions);
         if (!hierarchy.ok) {
             return interaction.reply({ content: `❌ ${hierarchy.reason}`, ephemeral: true });
         }
-
-        const jailRoleId = require('../../config.json').JAIL_ROLE_ID;
 
         // 🔹 Convertir el tiempo ingresado a milisegundos
         /*
@@ -115,8 +130,6 @@ module.exports = {
         const liberacion = new Date(Date.now() + tiempoMs);
 
         /* Reply is built now, so a bad value cannot fail after the roles or the record were changed. */
-        const existingJail = await Jail.findOne({ userId: user.id, guildId: interaction.guild.id });
-
         const embed = new EmbedBuilder()
         .setColor(0xff0000)
         .setTitle(existingJail ? '🚨 Condena de Jail actualizada 🚨' : '🚨 Usuario enviado a Jail 🚨')
