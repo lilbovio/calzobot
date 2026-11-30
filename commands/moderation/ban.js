@@ -15,6 +15,8 @@
  *  - Temporary bans store their expiry in the TempBan collection AFTER the ban succeeds. The unban itself, and the
  *    unban notice in LOG_CHANNEL_ID, are done by services/moderationScheduler.js, so they survive restarts.
  *  - A permanent ban deletes any TempBan for the user, so a permanent ban is never lifted by the scheduler.
+ *  - With MongoDB down (utils/dbReady.js), a temporary ban is refused before the ban (DB_UNAVAILABLE). A permanent ban
+ *    still goes through; the TempBan delete is skipped and the reply carries a warning.
  *  - The reply embed is sent after the ban.
  *
  * Errors: any thrown error is emitted on the client ("error" event) and the user gets a generic
@@ -25,6 +27,7 @@ const ms = require('ms'); // Para manejar el tiempo en formato fácil (Ejemplo: 
 const TempBan = require('../../models/tempBanSchema');
 const { truncate } = require('../../utils/format');
 const { checkModerationTarget, fetchTargetMember } = require('../../utils/permissions');
+const { isDbReady, DB_UNAVAILABLE } = require('../../utils/dbReady');
 
 /* Longest allowed temporary ban: 365 days, in milliseconds. */
 const MAX_BAN_MS = 365 * 24 * 60 * 60 * 1000;
@@ -120,6 +123,10 @@ module.exports = {
                 if (banDuration > MAX_BAN_MS) {
                     return interaction.reply({ content: '❌ La duración máxima de un baneo temporal es de 365 días.', ephemeral: true });
                 }
+                /* A temporary ban needs TempBan to schedule the unban, so it is refused before the ban when the database is down. Permanent bans do not need it. */
+                if (!isDbReady()) {
+                    return interaction.reply({ content: DB_UNAVAILABLE, ephemeral: true });
+                }
             }
 
             // Ejecutar el baneo con el historial a eliminar (en segundos, valor directo de la opción)
@@ -136,6 +143,12 @@ module.exports = {
                         { $set: { expiresAt: new Date(Date.now() + banDuration), reason, moderatorId: interaction.user.id } },
                         { upsert: true }
                     );
+                } else if (!isDbReady()) {
+                    /*
+                     * Permanent ban with the database down: the delete would wait for the mongoose buffer timeout (10 s)
+                     * and the reply would miss Discord's 3 s limit, so it is skipped and the moderator is warned now.
+                     */
+                    tempBanWarning = '⚠️ El usuario fue baneado, pero la base de datos no está disponible: no se pudo borrar un posible baneo temporal anterior y el bot podría desbanearlo automáticamente. Revisa la colección TempBan.';
                 } else {
                     /* Permanent ban: drop any temporary ban so the scheduler does not lift it. */
                     await TempBan.deleteOne({ guildId, userId: user.id });

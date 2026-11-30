@@ -2,7 +2,9 @@
  * @file /free - Releases a jailed user before their jail time expires.
  *
  * Usage: /free usuario:<user>
- * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff).
+ * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff). The target
+ *             must also pass checkModerationTarget() (role hierarchy, with the saved rolesPrevios counted and the jail
+ *             role ignored), checked before anything is restored. With MongoDB down, DB_UNAVAILABLE is replied at once.
  *
  * Behavior:
  *  - Reads the user's Jail record and releases them through services/moderationScheduler.js releaseJail(),
@@ -16,7 +18,9 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('@discordjs/builders');
 const JailSchema = require('../../models/jailSchema');
 const scheduler = require('../../services/moderationScheduler');
-const { isStaff } = require('../../utils/permissions');
+const { isStaff, checkModerationTarget, fetchTargetMember } = require('../../utils/permissions');
+const { isDbReady, DB_UNAVAILABLE } = require('../../utils/dbReady');
+const config = require('../../config.json');
 
 module.exports = {
     /**
@@ -40,11 +44,32 @@ module.exports = {
             return interaction.reply({ content: "❌ No tienes permisos para usar este comando.", ephemeral: true });
         }
 
+        /* Checked before any database read or write. */
+        if (!isDbReady()) {
+            return interaction.reply({ content: DB_UNAVAILABLE, ephemeral: true });
+        }
+
         const user = interaction.options.getUser('usuario');
         const record = await JailSchema.findOne({ userId: user.id, guildId: interaction.guild.id });
 
         if (!record) {
             return interaction.reply({ content: '❌ Este usuario no está en Jail.', ephemeral: true });
+        }
+
+        /*
+         * Role hierarchy check before anything is restored. The jail role does not count (the persistent role does, as
+         * in /jail). The saved rolesPrevios do, since they are the roles the member gets back on release. A user who is
+         * not in the server passes (null target). A failed member lookup (network) throws to the command handler's
+         * generic error reply; nothing has been changed at that point.
+         */
+        const member = await fetchTargetMember(interaction.guild, user.id);
+        const hierarchy = checkModerationTarget(interaction.member, member, {
+            action: 'free',
+            ignoreRoleIds: [config.JAIL_ROLE_ID],
+            extraRoleIds: record.rolesPrevios || []
+        });
+        if (!hierarchy.ok) {
+            return interaction.reply({ content: `❌ ${hierarchy.reason}`, ephemeral: true });
         }
 
         const result = await scheduler.releaseJail(interaction.guild, record, { reason: 'manual' });

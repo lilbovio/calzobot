@@ -303,6 +303,8 @@ Found while reviewing `fix/moderation-reliability`.
 
 Found while reviewing `fix/jail-evasion-hierarchy-db`.
 
+**Status: (b) mitigated in `fix/mod-hierarchy-db-outage`** (`events/jailRoleGuard.js` re-applies the jail state on `guildMemberUpdate` when roles are added to a member with an active jail in the first 10 minutes after they join. Roles added after 10 minutes, and managed roles, are still not removed. (a), (c) and (d) are still open.)
+
 - **Where:** `events/jailRejoin.js`, `services/moderationScheduler.js` `applyJailState()`.
 - **What goes wrong:** (a) a member who rejoins has no roles yet, so the persistent role is not kept while jailed (it comes back on release from `rolesPrevios`). (b) Roles added after the join by another bot (auto-roles) or by Discord onboarding: `events/jailRejoin.js` checks once more 15 s after the re-jail and sets the jail roles again if other roles appeared (the record is re-read first, so a member freed meanwhile is left alone). Roles added later than that (for example an auto-role bot that waits for membership screening) are not removed. (c) If the member rejoins within milliseconds of `liberacion`, the re-jail can land after the scheduler's release and leave the jail role without a record; staff would remove it by hand. (d) If `roles.set` fails, the notice is posted but nothing retries.
 - **Fix:** (b) check the auto-role setup on the server (exclude the jail role holders, or make the auto-role fire on join, not after screening); a `guildMemberUpdate` guard would cover the rest. (c)/(d) acceptable for now.
@@ -311,6 +313,8 @@ Found while reviewing `fix/jail-evasion-hierarchy-db`.
 
 Found while reviewing `fix/jail-evasion-hierarchy-db`.
 
+**Status: fixed in `fix/mod-hierarchy-db-outage`** (`/free` and `/warn` call `checkModerationTarget()`. `/jail` and `/free` ignore the jail role and count the record's `rolesPrevios` through the new `ignoreRoleIds` / `extraRoleIds` options; the persistent role still counts. `/warn` does the same (N9). `/ban` and `/kick` are unchanged.)
+
 - **What goes wrong:** P1 covered `/jail`, `/ban` and `/kick` only. Any staff member can still free or warn someone ranked above them. Related: a moderator whose highest role is at or below the jail role cannot re-jail (extend) a jailed member, because the target's highest role is then the jail role. The reverse also holds: if the jail role is low, a junior moderator can extend (up to 365 days) the jail of someone who outranked them before the jail, because the check sees only the current roles, not `rolesPrevios`.
 - **Fix:** call `checkModerationTarget()` in `/free` and `/warn` (with no `action`, so the bot-capability rule is skipped for `/warn`); keep the jail role low in the role list; for the re-jail path of `/jail` (and `/free`), also compare against the highest position among `rolesPrevios`.
 
@@ -318,9 +322,29 @@ Found while reviewing `fix/jail-evasion-hierarchy-db`.
 
 Found while reviewing `fix/jail-evasion-hierarchy-db`.
 
+**Status: fixed in `fix/mod-hierarchy-db-outage`** (`utils/dbReady.js`. `/jail`, `/free`, `/warn`, `/seejail`, `/jailhistory`, `/seewarns` and `/removewarn` reply "base de datos no disponible" at once. `/ban` refuses a temporary ban before banning; a permanent ban still works, skips the `TempBan` cleanup and warns about it. The connection can still drop between the check and the query; that case keeps the old 10 s behaviour.)
+
 - **Where:** `commands/moderation/jail.js`, `ban.js` (and every command that reads the database without `deferReply()`).
 - **What goes wrong:** after startup mongoose buffers model calls while disconnected and fails them after 10 s (`bufferTimeoutMS`). The commands do not defer, so the error reply arrives after Discord's 3 s limit and fails with "Unknown interaction" (logged); the moderator sees "The application did not respond". Nothing crashes. `/jail` changes nothing (its first database call fails before any role change). `/ban` with `tiempo` bans first, then the `TempBan` write fails: the ban stays without an automatic unban, and the warning that says so is lost with the expired interaction.
 - **Fix:** in `/ban`, refuse a temporary ban up front when `mongoose.connection.readyState !== 1`, or `deferReply()` before the ban; consider deferring in the other database-backed moderation commands.
+
+### N9. `/warn` and `/removewarn` hierarchy gaps
+
+Found while reviewing `fix/mod-hierarchy-db-outage`.
+
+**Status: partly fixed in `fix/mod-hierarchy-db-outage`** (`/warn` ignores the jail role and counts an active record's `rolesPrevios`. `/removewarn` still has no hierarchy check: owner decision.)
+
+- **Where:** `commands/moderation/warn.js`, `commands/moderation/removewarn.js`.
+- **What goes wrong:** `/warn` calls `checkModerationTarget()` without options, so a jailed member is compared by the jail role: if the jail role is above a moderator, that moderator cannot warn a jailed member (and if it is low, a junior moderator can warn a jailed member who outranked them). `/removewarn` has no hierarchy check at all, so any staff member can delete warnings of someone ranked above them.
+- **Fix:** in `/warn`, pass the same `ignoreRoleIds` / `extraRoleIds` as `/free` when a `Jail` record exists; add `checkModerationTarget()` to `/removewarn`. Owner decision whether removing a warn should need it.
+
+### N10. `jailRoleGuard` limits
+
+Found while reviewing `fix/mod-hierarchy-db-outage`.
+
+- **Where:** `events/jailRoleGuard.js`, `services/moderationScheduler.js` `isReleasing()`.
+- **What goes wrong:** (a) in the 10 minutes after a jailed member joins, roles that staff add by hand are removed too (only `/free` is recognised as a release). (b) The "release in progress" marker lives in memory, so with two bot processes (N4) one process's guard can undo the other's `/free`. (c) A `/free` whose role restore and record delete both finish while the guard's record query is still running can be undone (very narrow window).
+- **Fix:** acceptable for now; (b) goes away with N4.
 
 ---
 
