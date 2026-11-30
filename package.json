@@ -1,6 +1,7 @@
 {
   "scripts": {
     "start": "node index.js",
+    "start:all": "node scripts/start-all.js",
     "check:syntax": "node scripts/ci/check-syntax.js",
     "check:files": "node scripts/ci/check-forbidden-files.js",
     "test:smoke": "node scripts/ci/smoke-test.js",

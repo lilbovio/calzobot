@@ -42,7 +42,8 @@ const envSchema = z.object({
 export const config = loadConfig();
 
 /**
- * Parses process.env with the schema. Exits the process with code 1 and a readable list when invalid.
+ * Parses process.env with the schema. Exits the process with code 78 (EX_CONFIG) and a readable list when invalid.
+ * scripts/start-all.js relies on that code to stop restarting the dashboard, since a restart cannot fix the configuration.
  * @returns {Readonly<z.infer<typeof envSchema>>} Frozen validated configuration.
  */
 function loadConfig() {
@@ -54,5 +55,5 @@ function loadConfig() {
         console.error(`  - ${issue.path.join('.')}: ${issue.message}`);
     }
     console.error('Consulta dashboard/.env.example para ver todas las variables necesarias.');
-    process.exit(1);
+    process.exit(78);
 }

@@ -118,6 +118,34 @@ If the host cannot run a build step, build on your machine with `npm ci && npm r
 
 The bot is deployed separately, as described in the root [README](../README.md#deployment).
 
+## Running the dashboard in the bot's deployment
+
+Instead of a separate app, the bot and the dashboard can run in the same hosting container with [`scripts/start-all.js`](../scripts/start-all.js) (`npm run start:all`). The launcher:
+
+- starts the bot first with `index.js`, with the same environment, console input and logs as before;
+- builds a separate environment for the dashboard only (the bot does not see it): the container's variables, then `dashboard/.env`, then the root `.env`, then the missing values filled from the bot's own settings: `DISCORD_BOT_TOKEN` from `DISCORD_TOKEN`, and `DISCORD_CLIENT_ID`, `GUILD_ID`, `OWNER_ID` and `DEFAULT_PREFIX` from `config.json` (`CLIENT_ID`, `GUILD_ID`, `OWNER_ID` and the first `PREFIX`, if it is 1-5 characters without spaces). `MONGO_URI` and `MONGO_DNS_SERVERS` are shared as they are;
+- starts the dashboard only when `DASHBOARD_ENABLED` is not `false`, every variable passes the same checks as `dashboard/server/env.js` (for example `SESSION_SECRET` of at least 32 characters, `PUBLIC_URL` an absolute http(s) URL, `MONGO_URI` starting with `mongodb://` or `mongodb+srv://`, Discord IDs of 17-20 digits), and `dashboard/web/dist/index.html` exists. Otherwise it logs one line with the reason (variable names only) and runs the bot alone. Dashboard output is printed with a `[dashboard]` prefix;
+- restarts the dashboard whenever it exits, with a backoff of 5 s, doubling up to 5 min. The backoff resets after the dashboard has run for 10 min. If the dashboard exits with code 78 (invalid configuration, from `dashboard/server/env.js`), it is not restarted until the next server start, since a restart cannot fix it. A dashboard failure never affects the bot;
+- when the bot exits, stops the dashboard (6 s at most) and exits with the bot's exit code (1 if the bot was ended by a signal), so the host restarts the container as it did before. On SIGTERM or SIGINT it stops both processes (6 s at most, then kills them) and exits with code 0; a second signal kills both at once.
+
+Host start command (replaces the bot's usual start command):
+
+```bash
+cd /home/container && npm install --no-fund --no-audit && (npm --prefix dashboard install --include=dev --no-fund --no-audit && npm --prefix dashboard run build || echo "Dashboard build failed; starting the bot without a new build") && exec node scripts/start-all.js
+```
+
+If the build step fails, the launcher still starts; the dashboard then starts only if an earlier build is in `dashboard/web/dist`.
+
+Add these variables to the container, next to the bot's own variables:
+
+- `DISCORD_CLIENT_SECRET`: the OAuth2 client secret (see the Developer Portal setup above).
+- `SESSION_SECRET`: at least 32 random characters.
+- `PUBLIC_URL`: the public address of the dashboard, with `https://` in production (session cookies are marked Secure only for https), for example `https://calzobot-dashboard.apps.bot-hosting.cloud`. The OAuth redirect is `${PUBLIC_URL}/auth/callback`.
+
+Optional overrides: any variable from [`dashboard/.env.example`](../dashboard/.env.example) (for example `DEFAULT_PREFIX`, `TRUST_PROXY`, or `DISCORD_BOT_TOKEN`) can be set in the container to replace the value the launcher would fill in. Set `DASHBOARD_ENABLED=false` to run the bot alone.
+
+The container has 256 MB of RAM. If the dashboard build runs out of memory, raise the deployment's RAM to 512 MB.
+
 ## Environment variables
 
 Names and meaning. The values go only in the host panel or in your local `.env`.
