@@ -50,6 +50,7 @@ Write each entry for a person on the team, not for git: say what changed for use
 - `/ban` refuses a temporary ban before banning while MongoDB is down; a permanent ban still works and the reply warns that an older temporary ban could not be cleared (N8).
 - Message audit logs now cover messages that are not in the bot's cache (sent before the last restart, or evicted): `index.js` enables `Partials.Message` and `Partials.Channel`, and the delete and edit listeners read the text and author from the stored copy (M10). Deletes and edits with no stored copy (bot messages, messages older than 14 days) are not logged, to avoid "contenido no disponible" noise. Bulk deletes now count and clean up every deleted message.
 - The `messages` collection has an index on `messageID`, so the audit lookups no longer scan the whole collection.
+- Prefix commands now validate options like slash commands do (`utils/interactionCompat.js`, N1): integer and number options with choices accept only those choices (by value or by name; the error lists `name (value)`), string options enforce `min_length` / `max_length` (also when the last option takes the rest of the message), numbers must be plain decimals (`0x10`, `1e3` are rejected), and an empty numeric value such as `monto:` counts as missing instead of `0`.
 
 ### Fixed
 
@@ -63,6 +64,10 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Roles added to a jailed member in the first 10 minutes after they rejoin (auto-role bots, Discord onboarding) are removed again by the new `events/jailRoleGuard.js` (N6 b).
 - `/say` in prefix mode no longer throws when the channel argument is a role or an uncached ID; it replies that it cannot send there.
 - `/report` truncates reasons longer than 1,024 characters instead of failing to send.
+- `/set_tickets_config` saves the ticket category to the project `config.json` (it used to write a copy of the whole config two folders above the repo), so the category survives restarts. Only the changed key is written; the rest of the file is kept as it is on disk (H4).
+- `/set_auditory_channel` takes effect at once, without a restart (H5). Both commands save through the new `utils/configStore.js` (`updateConfig()`), which re-reads `config.json`, writes it atomically and updates the in-memory config.
+- `/set_tickets_config`: the category check used `|` where `||` was meant, which would throw on a missing category instead of answering (not reachable today, since the option is required). If the category cannot be saved, nothing is posted and the error is reported; if the panel cannot be sent, the reply says the category was saved.
+- `/set_auditory_channel` in prefix mode rejects a role, a non-text channel or an unknown ID instead of crashing or saving it.
 
 ### Security
 
@@ -91,6 +96,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Mongoose creates the TTL index (`createdAt_1`) and the `messageID_1` index on startup; no manual step. If the retention is changed later, the existing TTL index must be changed by hand (see `models/messageSchema.js`).
 - Intents are unchanged (Message Content was already enabled; no change in the Developer Portal). Only partials were added.
 - Tickets opened before this deploy have no opener marker in their topic; only staff can close them.
+- `TICKETS_CATEGORY_ID` is now stored in the project `config.json` the first time `/set_tickets_config` runs (it was never persisted before). Run the command once after deploying. The bot process needs write access to `config.json` and to its folder (the save writes `config.json.tmp` and renames it). If the deployment overwrites `config.json` from git, the saved values for `TICKETS_CATEGORY_ID` and `AUDITORY_CHANNEL_ID` are lost.
+- The old `/set_tickets_config` left a full copy of the config (all server IDs) in `config.json` two folders above the folder the bot was started from. Check the production host for that stray file and delete it.
 
 ## 2026-11-29
 

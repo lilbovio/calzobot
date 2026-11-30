@@ -112,11 +112,12 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **Permission:** Manage Server (`canManageGuild`): Discord default member permission, and an in-code check in `execute()`. The bot also needs `ViewChannel` and `SendMessages` in the chosen channel.
 - **Behavior:**
   1. Rejects use outside a guild.
-  2. Checks the bot's permissions in the chosen channel.
-  3. Reads `config.json` (using an absolute path built from `__dirname`), sets `AUDITORY_CHANNEL_ID`, and writes the file back with 4-space indentation.
-  4. Replies "Configuración actualizada. Los registros de auditoría van a ir a #channel" (ephemeral).
+  2. Rejects anything that is not a text channel of this server ("Tenés que indicar un canal de texto de este servidor."). The slash picker already limits the choice; the check matters in prefix mode, where the argument can be a role, another channel type or an uncached ID.
+  3. Checks the bot's permissions in the chosen channel.
+  4. Saves `AUDITORY_CHANNEL_ID` with `updateConfig()` (`utils/configStore.js`, see [configuration.md](./configuration.md#runtime-writes)). If the save fails, it replies with an ephemeral error and nothing changes.
+  5. Replies "Configuración actualizada. Los registros de auditoría van a ir a #channel" (ephemeral; public in prefix mode, like every reply there).
 - **DB effects:** none. Only `config.json` changes.
-- **Related files:** `utils/auditHelper.js` and every file in `events/auditored/` read `AUDITORY_CHANNEL_ID`. **A restart is required (verified).** Those modules hold `require('../config.json')`, which is one shared, cached object for the whole process. This command does not touch that object: it parses a fresh copy with `JSON.parse(fs.readFileSync(...))`, edits the copy and writes it to disk. Until the bot restarts, audit embeds keep going to the old channel, and the old channel also stays excluded from message logging.
+- **Related files:** `utils/auditHelper.js` and every file in `events/auditored/` read `AUDITORY_CHANNEL_ID` from the cached `require('../config.json')` object, which `updateConfig()` updates after saving. **The change applies at once, no restart** (since `fix/config-writes-prefix-validation`; before, a restart was needed).
 
 ### `/set_tickets_config`
 
@@ -126,7 +127,7 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
 - **Permission:** Manage Server (`canManageGuild`): Discord default member permission, and an in-code check in `execute()`. Only then can it post the ticket panel.
 - **Behavior:**
   1. Rejects anything that is not a `GuildCategory` ("Debes seleccionar una categoría válida.").
-  2. Sets `TICKETS_CATEGORY_ID` on the cached config object, so tickets use the category immediately (until restart). It then writes `config.json` to the wrong path (see ISSUES); the write normally succeeds there, so nothing is logged. `config.json` in the repository has no `TICKETS_CATEGORY_ID`, so after every restart tickets are created outside any category until the command is run again.
+  2. Saves `TICKETS_CATEGORY_ID` with `updateConfig()` (`utils/configStore.js`, see [configuration.md](./configuration.md#runtime-writes)): written to the project `config.json` and applied to the cached config object, so tickets use the category at once and after restarts. If the save fails, it replies with an ephemeral error and posts nothing.
   3. Posts an embed (title "Abrir un ticket") with a select menu in the channel where the command was run. The menu has customId `ticket_types` and four options:
 
      | Label | Value | Emoji |
@@ -136,7 +137,7 @@ The default prefix comes from `PREFIX` in `config.json` (currently `c!`). A guil
      | Bugs y fallos | `ticket_bug` | TP_BugHunterLvl2 |
      | Soporte de apelación | `ticket_appeal` | STAFF_retirado |
 
-  4. Replies "🏓 Configuración actualizada!" and logs the action to the console, only after the panel was posted. If posting fails, the caller gets the generic error reply (the category change in step 2 has already happened).
+  4. Replies "🏓 Configuración actualizada!" and logs the action to the console, only after the panel was posted. If posting fails (for example, the bot cannot send or embed in this channel), it replies ephemerally "La categoría se guardó, pero no pude enviar el panel a este canal..." (the category from step 2 is already saved; see N14 in [known-issues.md](./known-issues.md)).
 - **DB effects:** none.
 - **Related events:** see the ticket system section.
 
@@ -199,7 +200,7 @@ The ticket system is split across four files:
 
 **Flow:**
 
-1. A staff member runs `/set_tickets_config categoria:<category>` in the channel where the panel should go. The category ID goes into `TICKETS_CATEGORY_ID` (in memory only, see ISSUES), and the panel is posted.
+1. A staff member runs `/set_tickets_config categoria:<category>` in the channel where the panel should go. The category ID is saved as `TICKETS_CATEGORY_ID` in `config.json` (and in memory), and the panel is posted.
 2. A member picks a type in the panel. `selectMenuInteraction.js`:
    - splits the value on `_` and takes the type (`doubt`, `report`, `bug` or `appeal`);
    - searches the guild channels for an existing channel whose name contains `<type>-<username>`. If one is found, it replies with a link to that channel and creates nothing;
@@ -226,7 +227,7 @@ The ticket system is split across four files:
 
 ## Audit channel config
 
-- `/set_auditory_channel` writes `AUDITORY_CHANNEL_ID` in `config.json`.
+- `/set_auditory_channel` writes `AUDITORY_CHANNEL_ID` in `config.json` and in the cached config object (effective at once).
 - `utils/auditHelper.js` and `events/auditored/*` read the value. If the channel does not exist, `auditHelper` logs an error and sends nothing.
 - The command validates the bot's own permissions in the chosen channel and requires Manage Server (`canManageGuild`) from the caller.
 
@@ -271,7 +272,8 @@ Commands that define only `execute` get an automatic prefix handler.
 - A positional token fills the first unused option.
 - A free-text last string option absorbs the leftover words. `<prefix>afk estoy comiendo` works without quotes.
 - Values of type boolean accept `true/false`, `si/no`, `1/0` and similar words.
-- Channel and user options are resolved from the cache. An uncached channel becomes a placeholder object, which can break commands that call methods on it (see `/set_auditory_channel`; `/say` rejects it).
+- Channel and user options are resolved from the cache. An uncached channel becomes a placeholder object, which can break commands that call methods on it (`/say`, `/set_auditory_channel` and `/set_tickets_config` reject it).
+- Choices (string and numeric), `min_length`/`max_length` and `min_value`/`max_value` are enforced; channel types are not (see `utils/interactionCompat.js` in [utils.md](./utils.md#interactioncompatjs)).
 - Ephemeral flags are dropped, so every reply is public in prefix mode.
 - Errors show the usage line.
 
@@ -282,7 +284,7 @@ Commands that define only `execute` get an automatic prefix handler.
 - **Permissions:** done in `fix/permissions` for `/set_auditory_channel`, `/set_tickets_config` and `/setwelcome` (Manage Server), and for `/say` (staff check and mention limits).
 - **Help list:** `/help` is hardcoded and omits `/help`, `/say`, `/setwelcome`, `/set_tickets_config`, `/set_auditory_channel`, and several moderation commands (`/ban`, `/kick`, `/unlock`, `/removewarn`, `/seejail`, `/jailhistory`). Generating it from `client.commands` would keep it current.
 - **Welcome:** add a way to disable or delete the welcome config. Validate the channel ID. Use `replaceAll` for `{usuario}`, or a regex with the `g` flag.
-- **Ticket config persistence:** fix the write path in `setTicketsConfig.js` (use `path.join(__dirname, '..', '..', 'config.json')`, as `setAuditoryChannel.js` does).
+- **Ticket config persistence:** done in `fix/config-writes-prefix-validation` (`utils/configStore.js`). Per-guild storage in MongoDB is still open (N13 in [known-issues.md](./known-issues.md)).
 - **Audit message store:** make the `messageID` index unique (or drop the duplicate-code handling). Retention is 14 days (TTL, done in `fix/privacy-tickets-say`); a privacy note to members is an owner decision.
 - **Reports:** add a cooldown and an ephemeral confirmation.
 
@@ -290,13 +292,13 @@ Commands that define only `execute` get an automatic prefix handler.
 
 Found while reading. Nothing was changed.
 
-1. `commands/utility/setTicketsConfig.js:37` writes to `'../../config.json'`, which Node resolves against `process.cwd()`, not against the file. When the bot is started with `node index.js` from the repository root, the target is `<repo>/../../config.json`, i.e. a `config.json` in the folder two levels above the repository (the folder that contains `proyectos/`). That folder exists, so the write usually **succeeds**: it silently creates or overwrites a copy of the whole bot config (all IDs) outside the repository, and nothing is logged. Only if that folder is not writable is the error logged and swallowed; the success reply is sent either way.
-2. `commands/utility/setTicketsConfig.js:31-32` mutates the cached config object and serializes that object. The project `config.json` is never updated, so the category is lost on restart. If the path were fixed as-is, the write would also revert any `AUDITORY_CHANNEL_ID` set by `/set_auditory_channel` since startup, because the cached object still holds the old value.
-3. `commands/utility/setTicketsConfig.js:24` uses `|` where `||` was meant. It does not short-circuit, so `category.type` is read even when `category` is null (only possible in theory, since the option is required).
+1. `commands/utility/setTicketsConfig.js:37` writes to `'../../config.json'`, which Node resolves against `process.cwd()`, not against the file. When the bot is started with `node index.js` from the repository root, the target is `<repo>/../../config.json`, i.e. a `config.json` in the folder two levels above the repository (the folder that contains `proyectos/`). That folder exists, so the write usually **succeeds**: it silently creates or overwrites a copy of the whole bot config (all IDs) outside the repository, and nothing is logged. Only if that folder is not writable is the error logged and swallowed; the success reply is sent either way. **Fixed in `fix/config-writes-prefix-validation`** (`utils/configStore.js`).
+2. `commands/utility/setTicketsConfig.js:31-32` mutates the cached config object and serializes that object. The project `config.json` is never updated, so the category is lost on restart. If the path were fixed as-is, the write would also revert any `AUDITORY_CHANNEL_ID` set by `/set_auditory_channel` since startup, because the cached object still holds the old value. **Fixed in `fix/config-writes-prefix-validation`** (the file is re-read from disk and only the changed key is written).
+3. `commands/utility/setTicketsConfig.js:24` uses `|` where `||` was meant. It does not short-circuit, so `category.type` is read even when `category` is null (only possible in theory, since the option is required, also in prefix mode). **Fixed in `fix/config-writes-prefix-validation`.**
 4. `commands/utility/setTicketsConfig.js:111` does not await or catch `channel.send`. **Fixed in `fix/moderation-reliability`** (awaited before the confirmation).
 5. `commands/utility/setTicketsConfig.js:10`: the description says "Estable" (should be "Establece").
 6. `commands/utility/setAuditoryChannel.js:20-41` and `setTicketsConfig.js:20`, `setwelcome.js:20`: no check on the caller. Any member can change the audit channel, the ticket category (and post the panel) and the welcome config. **Fixed in `fix/permissions`** (Manage Server check).
-7. `commands/utility/setAuditoryChannel.js:33-35` writes `config.json`, but the running process keeps its cached copy (used by `utils/auditHelper.js:12` and `events/auditored/*`), so the change is not seen until restart (verified: the command edits a separate `JSON.parse` copy, not the cached `require` object).
+7. `commands/utility/setAuditoryChannel.js:33-35` writes `config.json`, but the running process keeps its cached copy (used by `utils/auditHelper.js:12` and `events/auditored/*`), so the change is not seen until restart (verified: the command edits a separate `JSON.parse` copy, not the cached `require` object). **Fixed in `fix/config-writes-prefix-validation`** (`updateConfig()` also updates the cached object).
 8. `commands/utility/report.js:14` uses a hardcoded channel ID that differs from `REPORT_CHANNEL_ID` in `config.json`, which is never read. The mentioned user ID at line 28 is also hardcoded (it matches `OWNER_ID` today). **Fixed in `fix/privacy-tickets-say`** (reads `REPORT_CHANNEL_ID`, pings the `MOD_ROLES` roles).
 9. `commands/utility/report.js:14` reads `interaction.guild` with no guard. Not reachable today: slash commands are registered per guild only, and the client has no `DirectMessages` intent, so prefix messages from DMs never arrive. It would throw if either of those changed. **No longer applies since `fix/privacy-tickets-say`:** the channel is fetched through `interaction.client`, not `interaction.guild`.
 10. `commands/utility/report.js:28-29` does not await or catch the send, and the public confirmation is sent even if the send fails. **Fixed in `fix/moderation-reliability`.**
@@ -325,7 +327,7 @@ Found while reading. Nothing was changed.
 Checked against the code and the installed packages (discord.js 14.27.0, mongoose 8.24.4).
 
 - `commands/utility/setwelcome.js:25-29`, omitted `imagen`: **the stored flag is reset, not kept.** `getBoolean()` returns `null` (not `undefined`) for a missing option, in discord.js and in the prefix layer alike. Mongoose only drops `undefined` keys; casting the update gives `$set: { image: null, ... }`. So running `/setwelcome` without `imagen` turns the avatar thumbnail off (null is falsy in `guildMemberAdd.js`).
-- `commands/utility/setAuditoryChannel.js`: **a restart is required.** See item 7.
+- `commands/utility/setAuditoryChannel.js`: **a restart was required** (item 7); no longer since `fix/config-writes-prefix-validation`.
 - `commands/utility/say.js:38`: `isSendable()` exists on `BaseChannel` in the installed discord.js 14.27.0. It only fails on the plain placeholder object that the prefix layer creates for an uncached channel ID (item 14).
 - `commands/utility/report.js:14`: the code posts to a hardcoded channel, and `REPORT_CHANNEL_ID` in `config.json` holds a different ID that nothing reads (verified by search). Which one is intended is an **owner decision**; the fix in either case is to read the ID from `config.json`.
 - `commands/utility/setTicketsConfig.js:37`: the write target is `<cwd>/../../config.json` (see item 1). The intended target is clearly the project file, as in `setAuditoryChannel.js`.

@@ -10,10 +10,10 @@
  *
  * Behavior:
  *   1. Rejects anything that is not a category channel.
- *   2. Sets TICKETS_CATEGORY_ID on the cached config object (effective immediately, lost on restart)
- *      and writes config.json. The write path is wrong (see the note at the write call).
+ *   2. Saves TICKETS_CATEGORY_ID with updateConfig() (utils/configStore.js): written to config.json and
+ *      applied to the cached config object at once. If the save fails, the panel is not posted.
  *   3. Posts the panel embed with a select menu (customId "ticket_types") in the current channel.
- *   4. Replies with a confirmation.
+ *   4. Replies with a confirmation. Failures are answered with an ephemeral message.
  *
  * Ticket flow in other files:
  *   - events/selectMenuInteraction.js handles the menu: creates "ticket-<type>-<username>" in the
@@ -27,8 +27,7 @@ const { SlashCommandBuilder, EmbedBuilder, StringSelectMenuBuilder, StringSelect
  } = require('@discordjs/builders');
 const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const { canManageGuild } = require('../../utils/permissions');
-
-const fs = require('fs');
+const { updateConfig } = require('../../utils/configStore');
 
 module.exports = {
     /* Slash definition: one required channel option "categoria". */
@@ -47,7 +46,7 @@ module.exports = {
      *
      * @param {import('discord.js').ChatInputCommandInteraction} interaction The slash interaction, or the compatibility object in prefix mode.
      * @returns {Promise<void>} Resolves after the confirmation reply.
-     * @throws {Error} If the panel send or the reply fails. Config write errors are only logged.
+     * @throws {Error} If the confirmation reply fails. Config save and panel send errors are answered ephemerally.
      */
     /**
     * @param {import('discord.js').CommandInteraction} interaction
@@ -62,28 +61,20 @@ module.exports = {
         const channel = interaction.channel;
         const category = interaction.options.getChannel("categoria");
         
-        /* Bitwise | is used where || was intended. | does not short-circuit, so category.type is read even when category is null, which would throw.
-           In slash mode the option is always present. In prefix mode an uncached channel is a placeholder without a type, and this check rejects it. */
-        if (!category | category.type !== ChannelType.GuildCategory) {
+        /* In slash mode the option is always present. In prefix mode an uncached channel is a placeholder without a type, and this check rejects it. */
+        if (!category || category.type !== ChannelType.GuildCategory) {
             return await interaction.reply({
                 content: "Debes seleccionar una categoría válida.",
                 flags: [ 64 ] // MessageFlags.Ephemeral
             });
         }
 
-        /* require returns the cached module object, so this assignment changes the in-memory config that events/selectMenuInteraction.js also uses. The change lasts until restart. */
-        const config = require("../../config.json");
-        config.TICKETS_CATEGORY_ID = category.id;
-
-        const newConfig = JSON.stringify(config, null, 4);
-
+        /* Saves the category to config.json and to the cached object (used by events/selectMenuInteraction.js). If the save fails, nothing is posted. */
         try {
-            /* Bug: the path is resolved against process.cwd(), not this file, so it is not the project config.json. Started as "node index.js" from the repo root, it writes <repo>/../../config.json (two folders above the repo). That folder normally exists, so the write succeeds silently and leaves a copy of the full config outside the repo. Only a failed write reaches the catch, where it is logged and swallowed. */
-            fs.writeFileSync('../../config.json', newConfig);
-        } catch(e) {
-            console.error("/set_tickets_config: No se pudo actualizar el archivo de configuración en setTicketsConfig.js!\n\r" + e);
-            // await interaction.reply("No se pudo completar la operación!");
-            //return;
+            await updateConfig({ TICKETS_CATEGORY_ID: category.id });
+        } catch (err) {
+            console.error("/set_tickets_config: No se pudo guardar config.json:", err);
+            return interaction.reply({ content: '❌ No se pudo guardar la categoría de tickets. Revisá permisos de escritura en el archivo config.json.', flags: [64] });
         }
 
         /* Panel text shown to members, in Spanish. It explains the four ticket types and asks members not to ping staff. */
@@ -155,11 +146,16 @@ module.exports = {
         const row = new ActionRowBuilder()
 			.addComponents(selectComponent);
 
-        /* Awaited before the confirmation, so a failed send is not reported as success. The error reaches events/interactionCreate.js. */
-        await channel.send({
-            embeds: [ embed ],
-            components: [ row ]
-        });
+        /* Awaited before the confirmation, so a failed send is not reported as success. The category is already saved at this point. */
+        try {
+            await channel.send({
+                embeds: [ embed ],
+                components: [ row ]
+            });
+        } catch (err) {
+            console.error("/set_tickets_config: No se pudo enviar el panel:", err);
+            return interaction.reply({ content: '❌ La categoría se guardó, pero no pude enviar el panel a este canal. Revisá mis permisos aquí.', flags: [64] });
+        }
 
         await interaction.reply("🏓 Configuración actualizada!");
 

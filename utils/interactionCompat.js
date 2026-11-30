@@ -94,6 +94,44 @@ function resolveSnowflake(message, raw) {
 }
 
 /**
+ * True when an option limit (min_length, max_value, ...) is present in the option JSON.
+ * @param {*} limit Value read from the option JSON.
+ * @returns {boolean} False for undefined and null.
+ */
+function isSet(limit) {
+    return limit !== undefined && limit !== null;
+}
+
+/**
+ * Builds the error for a value that matches none of the option's choices. It lists the choice names, which are the
+ * names a user can type (the value is accepted too). For numeric options the value is shown next to each name,
+ * for example `Última hora` (3600), because the number is the shorter thing to type.
+ * @param {object} option Option JSON with choices.
+ * @returns {{error: string}} Spanish user-facing message.
+ */
+function choiceError(option) {
+    const numeric = option.type === INTEGER || option.type === NUMBER;
+    const list = option.choices.map(item => (numeric ? `\`${item.name}\` (${item.value})` : `\`${item.name}\``)).join(', ');
+    return { error: `Valor inválido para \`${option.name}\`. Opciones: ${list}.` };
+}
+
+/**
+ * Finds the choice a typed value refers to. An exact value match wins over a name match, so a choice whose name looks
+ * like another choice's value cannot shadow it. Names are compared without case.
+ * @param {object[]} choices Option choices ({name, value}).
+ * @param {function(object): boolean} matchesValue Returns true when the typed text is this choice's value.
+ * @param {string} text Typed text, used for the name comparison.
+ * @returns {object|undefined} The matching choice.
+ */
+function findChoice(choices, matchesValue, text) {
+    const lower = text.toLowerCase();
+    return choices.find(matchesValue) || choices.find(item => String(item.name).toLowerCase() === lower);
+}
+
+/* Plain decimal numbers only, as Discord accepts them: no hex ("0x10"), exponent ("1e3"), "Infinity" or empty text. */
+const DECIMAL = /^-?\d+(\.\d+)?$/;
+
+/**
  * Converts one argument to the type declared by its slash-command option, with the same checks that Discord applies.
  * @param {object} option Option JSON (type, name, required, choices, min_value, max_value).
  * @param {string|undefined} raw Raw argument text. undefined means the option was not supplied.
@@ -106,19 +144,35 @@ function coerce(option, raw, message) {
     if (option.type === STRING) {
         const value = stripQuotes(raw);
         if (!value) return { missing: true };
+        /* Length is counted in code points, so an emoji counts as one character. */
+        const length = [...value].length;
+        if (isSet(option.max_length) && length > option.max_length) {
+            return { error: `El argumento \`${option.name}\` no puede superar ${option.max_length} caracteres.` };
+        }
+        if (isSet(option.min_length) && length < option.min_length) {
+            return { error: `El argumento \`${option.name}\` tiene que tener al menos ${option.min_length} caracteres.` };
+        }
         if (option.choices?.length) {
-            const choice = option.choices.find(item => item.value === value || item.name.toLowerCase() === value.toLowerCase());
-            if (!choice) {
-                return { error: `Valor inválido para \`${option.name}\`. Opciones: ${option.choices.map(item => `\`${item.name}\``).join(', ')}.` };
-            }
+            const choice = findChoice(option.choices, item => item.value === value, value);
+            if (!choice) return choiceError(option);
             return { value: choice.value };
         }
         return { value };
     }
 
     if (option.type === INTEGER || option.type === NUMBER) {
-        const number = Number(stripQuotes(raw));
-        if (!Number.isFinite(number)) return { error: `\`${option.name}\` tiene que ser un número.` };
+        const text = stripQuotes(raw);
+        if (!text) return { missing: true };
+        const number = DECIMAL.test(text) ? Number(text) : NaN;
+        /* Very long digit strings parse to Infinity, so they count as not numeric too. */
+        const numeric = Number.isFinite(number);
+        /* Like slash commands, a numeric option with choices accepts a choice's value or its name, and maps it to the value. */
+        if (option.choices?.length) {
+            const choice = findChoice(option.choices, item => numeric && Number(item.value) === number, text);
+            if (!choice) return choiceError(option);
+            return { value: Number(choice.value) };
+        }
+        if (!numeric) return { error: `\`${option.name}\` tiene que ser un número.` };
         if (option.type === INTEGER && !Number.isInteger(number)) return { error: `\`${option.name}\` tiene que ser un número entero.` };
         if (option.min_value !== undefined && option.min_value !== null && number < option.min_value) {
             return { error: `\`${option.name}\` tiene que ser ${option.min_value} o más.` };

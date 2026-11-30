@@ -103,7 +103,7 @@ module.exports = {
             const hierarchy = checkModerationTarget(interaction.member, member, { action: 'ban' });
             if (!hierarchy.ok) return interaction.reply({ content: `❌ ${hierarchy.reason}`, ephemeral: true });
 
-            /* Slash commands only accept the four choices; the prefix version (utils/interactionCompat.js) does not check integer choices. */
+            /* Slash commands only accept the four choices; the prefix layer (utils/interactionCompat.js) checks them too. This is a second guard. */
             if (!(deleteMessageSeconds in BORRAR_LABELS)) {
                 return interaction.reply({ content: '❌ `borrar_mensajes` tiene que ser 0, 3600, 86400 o 604800.', ephemeral: true });
             }
