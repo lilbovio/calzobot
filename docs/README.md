@@ -12,6 +12,7 @@ Calzbot is a private Discord bot (discord.js v14 + MongoDB/mongoose) for a 10k+ 
 | [configuration.md](configuration.md) | `.env` variables, every `config.json` key and where it is used, running the bot locally |
 | [settings-service.md](settings-service.md) | Editable settings in MongoDB (`services/settingsService.js`): keys, fallback rule, live reload, activity log, bot heartbeat |
 | [dashboard.md](dashboard.md) | The web dashboard (`dashboard/`): pages and roles, architecture, local development, Discord setup, deployment, security, troubleshooting |
+| [error-reporting.md](error-reporting.md) | Error DMs to the owner from the bot and the dashboard: what is reported, grouping and hourly cap, secret scrubbing, `/bugreport` |
 | [utils.md](utils.md) | Shared helpers: `format`, `permissions`, `auditHelper`, `interactionCompat` (slash ↔ prefix adapter) |
 | [known-issues.md](known-issues.md) | Prioritized list of bugs, security holes and missing features found during the documentation pass |
 
@@ -22,7 +23,7 @@ Calzbot is a private Discord bot (discord.js v14 + MongoDB/mongoose) for a 10k+ 
 | [moderation.md](moderation.md) | `ban`, `kick`, `jail`, `free`, `seejail`, `jailhistory`, `warn`, `seewarns`, `removewarn`, `lock`, `unlock`, `setprefix`; jail, warn and per-guild prefix systems |
 | [economy.md](economy.md) | `balance`, `work`, `steal`, `transfer`; wallets, ledger, cooldowns, tunable constants |
 | [betting.md](betting.md) | `/bet` prediction markets: lifecycle, pari-mutuel payout math, refunds, differences from `PLAN.md` |
-| [utility-commands.md](utility-commands.md) | `afk`, `ping`, `help`, `botinfo`, `report`, `say`, `setwelcome`, `set_tickets_config`, `set_auditory_channel`; AFK, welcome and ticket systems |
+| [utility-commands.md](utility-commands.md) | `afk`, `ping`, `help`, `botinfo`, `report`, `bugreport`, `say`, `setwelcome`, `set_tickets_config`, `set_auditory_channel`; AFK, welcome and ticket systems |
 | [events.md](events.md) | Every event listener: interaction routing, prefix command parsing, welcome, tickets (buttons/select menus), YouTube notifier, error logging |
 | [audit-logs.md](audit-logs.md) | What is audited (channels, messages), where logs go, how the executor is found, what is *not* audited |
 

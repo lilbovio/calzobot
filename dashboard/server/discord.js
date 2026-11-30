@@ -30,11 +30,13 @@ export class DiscordApiError extends Error {
     /**
      * @param {number} status - HTTP status returned by Discord.
      * @param {string} path - API path (contains IDs only, never the token).
+     * @param {number} [code] - Discord JSON error code from the response body (for example 50007), when present.
      */
-    constructor(status, path) {
-        super(`Discord respondió con estado ${status} al consultar ${path}`);
+    constructor(status, path, code) {
+        super(`Discord respondió con estado ${status}${code ? ` (código ${code})` : ''} al consultar ${path}`);
         this.name = 'DiscordApiError';
         this.status = status;
+        this.code = code;
     }
 }
 
@@ -129,6 +131,7 @@ async function takeSlot() {
 
 /**
  * Performs a bot-authenticated request against the Discord REST API.
+ * A FormData body is sent as multipart/form-data (fetch sets the boundary); any other body is sent as JSON.
  * @param {string} path - Path starting with a slash, relative to /api/v10.
  * @param {{method?: string, body?: unknown, allow404?: boolean, retried?: boolean}} [options] - Request options.
  * @returns {Promise<any|null>} Parsed JSON, or null for 204 and for 404 when allow404 is set.
@@ -136,14 +139,15 @@ async function takeSlot() {
  */
 async function botRequest(path, { method = 'GET', body, allow404 = false, retried = false } = {}) {
     await takeSlot();
+    const isForm = body instanceof FormData;
     const response = await fetch(`${API}${path}`, {
         method,
         headers: {
             Authorization: `Bot ${config.DISCORD_BOT_TOKEN}`,
             'User-Agent': USER_AGENT,
-            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
+            ...(body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : {})
         },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
+        body: isForm ? body : body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
 
@@ -162,7 +166,12 @@ async function botRequest(path, { method = 'GET', body, allow404 = false, retrie
     }
     if (response.status === 404 && allow404) return null;
     if (response.status === 204) return null;
-    if (!response.ok) throw new DiscordApiError(response.status, path.split('?')[0]);
+    if (!response.ok) {
+        /** Discord's JSON error code (for example 50007 "cannot send messages to this user"); only the number is kept. */
+        const data = await response.json().catch(() => null);
+        const code = Number.isInteger(data?.code) ? data.code : undefined;
+        throw new DiscordApiError(response.status, path.split('?')[0], code);
+    }
     return response.json();
 }
 
@@ -296,6 +305,38 @@ export async function postChannelMessage(channelId, payload) {
         method: 'POST',
         body: { ...payload, allowed_mentions: { parse: [] } }
     });
+}
+
+/**
+ * Opens (or reuses on Discord's side) the bot's direct-message channel with a user.
+ * @param {string} userId - Recipient user ID (snowflake).
+ * @returns {Promise<string>} The DM channel ID.
+ * @throws {Error} When the ID is not a snowflake or Discord rejects the request.
+ */
+export async function createDmChannel(userId) {
+    if (!isSnowflake(userId)) throw new Error('El destinatario de la DM no es un ID válido');
+    const channel = await botRequest('/users/@me/channels', { method: 'POST', body: { recipient_id: userId } });
+    return channel.id;
+}
+
+/**
+ * Posts a message with one text attachment to a channel through the bot. Mentions are disabled.
+ * Sent as multipart/form-data: payload_json carries the message and files[0] carries the attachment.
+ * @param {string} channelId - Target channel ID.
+ * @param {object} payload - Message payload (content and/or embeds). allowed_mentions is forced to parse nothing.
+ * @param {{filename: string, content: string}} file - Attachment name and UTF-8 text content.
+ * @returns {Promise<void>} Resolves when Discord accepted the message.
+ */
+export async function postChannelMessageWithFile(channelId, payload, file) {
+    if (!isSnowflake(channelId)) throw new Error('El canal del mensaje no es un ID válido');
+    const form = new FormData();
+    form.append('payload_json', JSON.stringify({
+        ...payload,
+        allowed_mentions: { parse: [] },
+        attachments: [{ id: 0, filename: file.filename }]
+    }));
+    form.append('files[0]', new Blob([file.content], { type: 'text/plain; charset=utf-8' }), file.filename);
+    await botRequest(`/channels/${channelId}/messages`, { method: 'POST', body: form });
 }
 
 /**

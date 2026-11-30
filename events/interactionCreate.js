@@ -6,6 +6,8 @@
  */
 
 const config = require('../config.json');
+/* originalError logs without reporting; reportError sends the owner a DM with the command, user, guild and channel. */
+const { originalError, reportError } = require('../services/errorReporter.js');
 
 // Discord corta la interaccion a los 3 s. Sin este registro no hay forma de
 // saber si un comando no respondio porque se paso de tiempo o porque ni entro.
@@ -80,7 +82,13 @@ module.exports = {
             }
         } catch (error) {
             const elapsed = Date.now() - startedAt;
-            console.error(`[interaccion] /${interaction.commandName} fallo tras ${elapsed}ms:`, error);
+            originalError(`[interaccion] /${interaction.commandName} fallo tras ${elapsed}ms:`, error);
+            reportError(error, {
+                command: `/${interaction.commandName}`,
+                user: interaction.user,
+                guild: interaction.guild,
+                channel: interaction.channel
+            });
             /* Fallback error message. If the command already replied or deferred,
                a follow-up is used; otherwise a direct reply. The interaction may
                have expired, so each call is caught: this handler must never throw. */

@@ -2,8 +2,13 @@
  * @file Shared HTTP error type, Spanish user-facing messages, zod parsing helper and server-side error logging.
  * Errors never carry stack traces or secrets to the client; details are only written to the server log.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { logWithoutReport, reportError } from './errorReporter.js';
+
+/** Request being handled by the current async chain, so logServerError can add its context without a parameter. */
+const requestStorage = new AsyncLocalStorage();
 
 /**
  * Global zod customError with Spanish messages, because the frontend shows 4xx messages as they are. Messages written
@@ -75,13 +80,57 @@ export function parseWith(schema, data, code = 'invalid_input') {
 }
 
 /**
- * Writes an error to the server log with the request id. Only the error name, message and stack are logged.
- * @param {string} requestId - Request identifier from newRequestId().
- * @param {unknown} err - Error caught by the handler.
+ * Runs the rest of the request chain inside a context that holds the request, so logServerError can read the method,
+ * route and user without them being passed in. Called by the first middleware of the app.
+ * @param {import('express').Request} req - Request being handled.
+ * @param {() => void} next - Next middleware to run inside the context.
  * @returns {void}
  */
-export function logServerError(requestId, err) {
+export function runInRequest(req, next) {
+    requestStorage.run({ req }, next);
+}
+
+/**
+ * Route path of a request without its query string (the mounted base plus the matched route, else the path).
+ * @param {import('express').Request|undefined} req - Request, when known.
+ * @returns {string|undefined} Route path, or undefined.
+ */
+function routePathOf(req) {
+    if (!req) return undefined;
+    if (req.route?.path) return `${req.baseUrl ?? ''}${req.route.path}`;
+    return typeof req.path === 'string' ? req.path : undefined;
+}
+
+/**
+ * Writes an error to the server log with the request id, then reports it to the bot owner with the request context
+ * (request id, method, route path without the query string, status and session user ID when present).
+ * Only the error name, message and stack are logged or reported.
+ * @param {string} requestId - Request identifier from newRequestId().
+ * @param {unknown} err - Error caught by the handler.
+ * @param {{status?: number, req?: import('express').Request}} [options] - Status sent to the client (default 500) and
+ * the request, when the caller has it (otherwise the request from runInRequest() is used).
+ * @returns {void}
+ */
+export function logServerError(requestId, err, { status = 500, req } = {}) {
     const message = err instanceof Error ? err.message : String(err);
     const stack = err instanceof Error && err.stack ? err.stack : '';
-    console.error(`[${requestId}] ${err?.name ?? 'Error'}: ${message}\n${stack}`);
+    const name = err?.name ?? 'Error';
+    logWithoutReport(`[${requestId}] ${name}: ${message}\n${stack}`);
+    try {
+        const request = req ?? requestStorage.getStore()?.req;
+        reportError({
+            kind: 'error-servidor',
+            message: `${name}: ${message}`,
+            stack,
+            context: {
+                requestId,
+                method: request?.method,
+                route: routePathOf(request),
+                status,
+                userId: request?.session?.user?.id
+            }
+        });
+    } catch {
+        /** Ignored: reporting never breaks the request. */
+    }
 }

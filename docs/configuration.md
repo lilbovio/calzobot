@@ -49,7 +49,8 @@ YOUTUBE_API_KEY=<YOUTUBE_API_KEY>
 | `PREFIX` | string or string[] | `services/prefixService.js:25`, `commands/utility/botinfo.js` | Default prefix(es) for prefix commands. A guild can override it with `setprefix`. Default fallback is `c!`. |
 | `COIN_EMOJI_NAME` | string | `utils/format.js` | Name of the custom coin emoji. Defaults to `coin`. |
 | `COIN_EMOJI_ID` | snowflake | `utils/format.js` | ID of the custom coin emoji. If empty, a unicode coin is used. |
-| `OWNER_ID` | snowflake | `utils/permissions.js` (`isStaff`), `commands/utility/botinfo.js` | User who always counts as staff. |
+| `OWNER_ID` | snowflake | `utils/permissions.js` (`isStaff`), `commands/utility/botinfo.js`, `services/errorReporter.js`, `commands/utility/bugreport.js` | User who always counts as staff. Also receives the error DMs and the `/bugreport` DMs (see [error-reporting.md](error-reporting.md)); this user must allow DMs from the bot. |
+| `BUG_REPORT_CHANNEL_ID` | snowflake | `commands/utility/bugreport.js` | Channel where `/bugreport` posts reports (fetched, so it need not be cached). If it is missing or the send fails, the report still goes to the owner by DM and the reply says it could not be posted in the channel. |
 | `CLIENT_ID` | snowflake | `index.js` (REST route), `utils/auditHelper.js` | Application (bot) ID. Used to register slash commands and to ignore the bot's own audit entries. |
 | `GUILD_ID` | snowflake | `index.js` (`ready` handler) | The guild where slash commands are registered. Registration replaces all guild commands. |
 | `LOG_CHANNEL_ID` | snowflake | `index.js` (online embed), `commands/moderation/free.js`, `commands/moderation/jail.js`, `commands/utility/say.js` (one line per use) | Moderation and bot-status log channel. |

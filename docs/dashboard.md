@@ -32,7 +32,7 @@ Roles are computed on the server from the member's Discord roles on every reques
 - **Shared MongoDB.** The dashboard uses the same database as the bot. It reads the bot's collections (warnings, jails, temporary bans, bot heartbeat) and writes `guildsettings`, `prefixes` and `welcomes`, plus `settingschanges` for the activity log. Its own sessions live in `dashboard_sessions`. The collection list with the fields used is in the contract.
 - **Live reload in the bot.** A change saved from the dashboard reaches the bot through MongoDB, not through an HTTP call. The bot watches `guildsettings` and `prefixes` with a change stream and applies the new values without a restart. Without a replica set the bot polls every 30 seconds instead. Details: [settings-service.md](settings-service.md).
 - **Bot heartbeat.** The bot writes its status to `botstatuses` every 30 seconds. The dashboard shows the bot as online when the last heartbeat is less than 90 seconds old.
-- **Discord REST.** The dashboard calls the Discord API with the bot token only for reads (roles, channels, members, usernames) and to post settings changes to the log channel. Those calls share one budget of 20 requests per second for the whole process.
+- **Discord REST.** The dashboard calls the Discord API with the bot token only for reads (roles, channels, members, usernames), to post settings changes to the log channel and to send error DMs to the owner (see [error-reporting.md](error-reporting.md)). Those calls share one budget of 20 requests per second for the whole process.
 - **Login.** Discord OAuth2 with the `identify` scope only, PKCE and `state`. The dashboard never stores the user's Discord access token; it revokes it after reading the user.
 
 ### Dependency on the bot
@@ -178,6 +178,7 @@ The full baseline is in [CONTRACT.md](../dashboard/CONTRACT.md#security-baseline
 - **Rate limits.** Login routes 10 per minute per IP; the OAuth callback 60 per minute for the whole process; writes 30 per minute per user; reads 120 per minute per user. Bot-token REST calls share the 20 per second budget above.
 - **Secrets.** The client secret, bot token and session secret are never sent to the browser or written to logs. Error responses use fixed Spanish messages; details go only to the server log.
 - **What is logged.** Every settings change is stored in `settingschanges` (kept 180 days) with who made it and from which source, and a short embed is posted to the log channel. Server errors are logged with a request ID and the error message and stack; the client only gets a generic message.
+- **Error DMs.** `dashboard/server/errorReporter.js` (installed by `start()`) sends the owner (`OWNER_ID`) a DM for every server error, `console.error`, unhandled rejection and uncaught exception, through the bot token and the same REST budget. Server-error reports carry the request ID, method, route path (no query string), status and user ID, never cookies or bodies. Secrets are scrubbed, repeats are grouped for an hour, at most 10 DMs per hour are sent and then one summary, and sending pauses for an hour when the owner does not accept DMs. An uncaught exception is reported and the process exits with code 1 after at most 3 seconds, so the launcher restarts it. Details: [error-reporting.md](error-reporting.md).
 
 ## Troubleshooting
 

@@ -42,12 +42,13 @@ not fatal.
 Promises that are **not awaited** (for example `channel.delete()`, `logChannel.send()`,
 `interaction.reply()` without `await`) and code inside `setTimeout`/`setInterval`
 callbacks are outside that mechanism. Their rejections are unhandled rejections. On
-Node 15+ the default would terminate the process, so `index.js` registers a
-`process.on('unhandledRejection')` logger that prints `[unhandledRejection]` and the
-error and keeps the bot running. It is a safety net: the listeners in this folder
-await or `.catch()` their Discord calls. There is deliberately no `uncaughtException`
-handler. A failed `client.login()` at startup is not left to the logger: `index.js`
-catches it and exits with code 1.
+Node 15+ the default would terminate the process, so `services/errorReporter.js`
+(installed by `index.js`) registers a `process.on('unhandledRejection')` handler that
+prints `[unhandledRejection]` and the error, DMs it to the owner and keeps the bot
+running. It is a safety net: the listeners in this folder await or `.catch()` their
+Discord calls. Its `uncaughtException` handler reports the error and then exits with
+code 1, as Node would. A failed `client.login()` at startup is not left to the logger:
+`index.js` catches it and exits with code 1. See [error-reporting.md](error-reporting.md).
 
 `events/moderationScheduler.js` listens to `Events.ClientReady` once and starts
 `services/moderationScheduler.js`, which releases expired jails and lifts expired
@@ -285,7 +286,9 @@ Every error is caught and logged.
 
 ## `errorCreate.js` (client errors)
 
-Handles discord.js's `error` event. Logs the error with `console.error`, then posts an
+Handles discord.js's `error` event. Logs the error with the original `console.error`
+(the owner DM comes from the reporter's own `error` listener, see
+[error-reporting.md](error-reporting.md), so it is not sent twice), then posts an
 embed with `error.message` to a log channel. The channel ID is hardcoded in the file
 (`<ERROR_CHANNEL_ID>` placeholder here), not read from `config.json`, and it is a
 different channel from `LOG_CHANNEL_ID` (verified). It should become a config key
