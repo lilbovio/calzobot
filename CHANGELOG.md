@@ -23,6 +23,7 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ### Added
 
+- `AGENTS.md` with the rules for AI coding agents (secrets, test vs production, workflow, conventions, architecture pointers), and `CLAUDE.md` importing it. The open items from `docs/known-issues.md` and the session follow-ups are now GitHub issues.
 - `.env.example` with the three required variables, for new developers.
 - Persisted moderation scheduler (`services/moderationScheduler.js`, started by `events/moderationScheduler.js` when the bot is ready). Once a minute it releases jails whose `liberacion` has passed and lifts temporary bans whose `expiresAt` has passed, so both survive restarts. Temporary bans are stored in the new `TempBan` collection (`models/tempBanSchema.js`). See C4.
 - A `process.on('unhandledRejection')` logger in `index.js`, so a failed Discord call that nobody awaited is logged instead of stopping the bot (H1).
