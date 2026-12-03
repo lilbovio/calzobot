@@ -141,11 +141,15 @@ Severity:
 
 ### H8. YouTube polling exceeds the default API quota (Verified math)
 
+**Status: fixed in `fix/youtube-notifier`** (the notifier reads the uploads playlist with `playlistItems.list`, 1 unit per poll. Line numbers below refer to the old code.)
+
 - **Where:** `events/youtubeVideos.js:29` (`search.list`), `:110` (every 5 minutes).
 - **What goes wrong:** `search.list` costs 100 units. 288 polls per day = 28,800 units against the default 10,000 units/day. With the default quota the API starts answering 403 after about 100 polls (~8 h), and new videos are missed for the rest of the day. Needs runtime check: the project's actual quota in Google Cloud.
 - **Fix:** read the channel's uploads playlist with `playlistItems.list` (1 unit per call), or poll less often.
 
 ### H9. YouTube announcements repeat on restart and are lost on send failure (Verified)
+
+**Status: fixed in `fix/youtube-notifier`** (the last announced video is stored in `youtubestates` after a successful send. Line numbers below refer to the old code.)
 
 - **Where:** `events/youtubeVideos.js:17`, `:85`.
 - **What goes wrong:** `lastVideoId` is in memory and starts as `null`, so the first poll after every restart re-announces the latest video. It is set before `send`, so a failed send is never retried.
@@ -432,7 +436,7 @@ Found while reviewing `feat/guild-settings-mongo`.
 - **L1. `/help` is hardcoded and incomplete** (Verified) - `commands/utility/help.js:42-47`. Omits `/help`, `/say`, `/setwelcome`, `/set_tickets_config`, `/set_auditory_channel`, `/ban`, `/kick`, `/unlock`, `/removewarn`, `/seejail`, `/jailhistory`. Fix: generate it from `client.commands`. **Status: fixed** (every command is listed in `/help`, checked on master after `feat/bug-reports`; it is still a hand-written list).
 - **L2. Unknown slash command gets no reply** (Verified) - `events/interactionCreate.js:53-56`. The user sees "application did not respond". Fix: reply ephemerally "comando no disponible". The slow-response warning (`> 1800 ms`, text "limite 3000ms") measures the whole `execute`, including work after the reply, so it can warn about commands that answered in time.
 - **L3. Slash registration replaces all guild commands on every start** (Verified) - `index.js:207`. Intended by design, but any command added by another tool or by hand is removed. Fix: document it, or register only on demand (a deploy script).
-- **L4. `'ready'` is the deprecated event name** (Verified) - `index.js:182`, `events/youtubeVideos.js:49`. Works on 14.27 with a one-time `DeprecationWarning`; stops firing on discord.js v15. Fix: use `Events.ClientReady`.
+- **L4. `'ready'` is the deprecated event name** (Verified) - `index.js:182`, `events/youtubeVideos.js`. Works on 14.27 with a one-time `DeprecationWarning`; stops firing on discord.js v15. Fix: use `Events.ClientReady`.
 - **L5. Unused `Partials` import** (Verified) - `index.js:40`. Remove it, or enable partials (M10). **Status: fixed in `fix/privacy-tickets-say`** (partials enabled).
 - **L6. Undeclared dependencies** (Verified) - `ms` (`ban.js:20`) resolves to the hoisted `ms@2.1.3` required by `mongoose` and `debug`; `discord-api-types` (`index.js:23`, `events/buttonInteraction.js:10`, `events/selectMenuInteraction.js:11`) to the hoisted 0.38.55 required by discord.js and `@discordjs/builders`. A dependency upgrade can remove them. Fix: add both to `package.json`. **Status: `ms` declared in `fix/moderation-reliability`;** `discord-api-types` is still undeclared.
 - **L7. Mixed builder imports** (Verified) - `free.js`, `removewarn.js`, `setprefix.js`, `say.js`, `report.js`, `setAuditoryChannel.js`, `setTicketsConfig.js`, `buttonInteraction.js`, `selectMenuInteraction.js` import builders from `@discordjs/builders`, others from `discord.js`. Works; pick one.

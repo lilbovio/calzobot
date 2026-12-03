@@ -21,6 +21,11 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ## [Unreleased]
 
+### Fixed
+
+- YouTube notifier: it now uses about 288 API quota units a day instead of 28,800, so it no longer stops with quota errors after some hours (H8, #17).
+- YouTube notifier: a restart no longer repeats the latest video, and an announcement that fails to send is retried (H9, #18). The last announced video is stored in the new `youtubestates` collection. The first start after this change records the newest video without announcing it, and after a long gap only the 3 newest videos are announced.
+
 ### Security
 
 - Local development now uses its own database, `calzbot_test`, so testing no longer writes into production data (F1, #67). Documented in `.env.example`, `dashboard/.env.example`, `docs/configuration.md` and `AGENTS.md`. Developers: change the database name in the `MONGO_URI` of your local `.env` and `dashboard/.env`; the host keeps `calzbot`.

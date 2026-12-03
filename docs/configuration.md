@@ -13,7 +13,7 @@ Never commit `.env` or any file that holds a token. `.gitignore` already lists `
 | --- | --- | --- | --- |
 | `DISCORD_TOKEN` | yes | `index.js` (`config.TOKEN`, login and REST command registration) | Bot token. Startup throws if it is missing or starts with `replace_with_`. |
 | `MONGO_URI` | yes | `index.js` (`mongoose.connect`) | MongoDB connection string. Use a replica set (see below). |
-| `YOUTUBE_API_KEY` | yes (checked at startup) | `events/youtubeVideos.js` (search request, and a runtime check at line 35) | YouTube Data API key used to announce new videos. Startup throws if it is missing. |
+| `YOUTUBE_API_KEY` | yes (checked at startup) | `services/youtubeNotifier.js` (API requests), `events/youtubeVideos.js` (runtime check) | YouTube Data API key used to announce new videos. Startup throws if it is missing. |
 | `MONGO_DNS_SERVERS` | no | `index.js` (`applyMongoDnsServers`, runs at startup before the MongoDB connection) | Comma-separated IP addresses used as DNS servers for the MongoDB SRV lookup. Unset by default. See below. |
 
 Check for these names: `grep -rn "process.env" --include=*.js .`. The first three are required. `MONGO_DNS_SERVERS` is optional. Those four are the only ones the code reads.
@@ -76,8 +76,8 @@ YOUTUBE_API_KEY=<YOUTUBE_API_KEY>
 | `REPORT_CHANNEL_ID` | snowflake | `commands/utility/report.js` | Channel where `/report` posts reports (fetched, so it need not be cached). If it is missing or cannot be fetched, `/report` replies with an ephemeral error and sends nothing. Set it in the production `config.json`. |
 | `JAIL_ROLE_ID` | snowflake | `commands/moderation/jail.js` | Role given to jailed members. |
 | `MOD_ROLES` | snowflake[] | `utils/permissions.js`, moderation commands, `commands/utility/say.js`, `commands/utility/report.js` (roles pinged for each report), `events/buttonInteraction.js`, `events/selectMenuInteraction.js` | Roles that count as staff. |
-| `youtubeChannelId` | string | `events/youtubeVideos.js:13` | YouTube channel ID to watch for new uploads. |
-| `videosChannel` | snowflake | `events/youtubeVideos.js:29` | Discord channel where new-video announcements are posted. |
+| `youtubeChannelId` | string | `services/youtubeNotifier.js` | YouTube channel ID to watch for new uploads. |
+| `videosChannel` | snowflake | `services/youtubeNotifier.js`, `events/youtubeVideos.js` | Discord channel where new-video announcements are posted. |
 
 Keys that are not in `config.json` but are used by code:
 
