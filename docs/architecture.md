@@ -48,7 +48,7 @@ flowchart TD
     K --> L(["ready event"])
     L --> M["Post 'online' embed to LOG_CHANNEL_ID<br/>set presence"]
     L --> N["REST PUT guild commands<br/>(GUILD_ID)"]
-    L --> O["youtubeVideos.js: poll latest video"]
+    L --> O["youtubeVideos.js: poll new uploads<br/>(every 5 minutes)"]
     L --> P["moderationScheduler.js: release jails,<br/>lift temp bans (every 60 s)"]
     L --> Q["settingsHeartbeat.js: BotStatus<br/>heartbeat (every 30 s)"]
 ```
@@ -108,7 +108,7 @@ Event files are not recursive: only those two folders are scanned.
 - Only the first connection is retried by this code. After that, mongoose reconnects by itself. `index.js` registers `disconnected` and `reconnected` listeners once, after the first connect, so outages show up in the log (`MongoDB desconectado` / `MongoDB reconectado`). While disconnected, model calls buffer and then time out, and the moderation scheduler skips its ticks (see [moderation.md](./moderation.md) section 4.3).
 - After connecting it runs the `hello` command (in its own try/catch: a failure is only logged, because the connection is already up). If the deployment is a replica set or a mongos router, it logs that transactions are supported. If it is a standalone server, it logs a warning. The economy and betting services use transactions, so they fail on a standalone server.
 - Prefixes and AFK state are loaded into in-memory caches (`services/prefixService.js`, `services/afkService.js`) at startup. Writes go to MongoDB and update the cache.
-- Schemas are in `models/`. The main ones are `walletSchema`, `economyLedgerSchema`, `betMarketSchema`, `wagerSchema`, `warnSchema`, `jailSchema`, `tempBanSchema`, `afkSchema`, `prefixSchema`, `welcomeSchema` and `messageSchema`.
+- Schemas are in `models/`. The main ones are `walletSchema`, `economyLedgerSchema`, `betMarketSchema`, `wagerSchema`, `warnSchema`, `jailSchema`, `tempBanSchema`, `afkSchema`, `prefixSchema`, `welcomeSchema`, `messageSchema` and `youtubeStateSchema`.
 
 ## Adding a new command
 

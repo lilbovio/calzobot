@@ -78,7 +78,7 @@ firing on discord.js v15. Switching both to `Events.ClientReady` is a safe chang
 | `events/guildMemberAdd.js` | `guildMemberAdd` | `on` | Welcome embed for new members, from the database |
 | `events/jailRejoin.js` | `guildMemberAdd` | `on` | Re-applies the jail roles to a member who rejoins during an active jail, and logs it |
 | `events/jailRoleGuard.js` | `guildMemberUpdate` | `on` | Removes roles added to a jailed member in the first 10 minutes after they join (auto-roles, onboarding) |
-| `events/youtubeVideos.js` | `ready` | `once` | Polls YouTube every 5 minutes and announces new uploads |
+| `events/youtubeVideos.js` | `ready` | `once` | Polls YouTube every 5 minutes and announces new uploads (`services/youtubeNotifier.js`) |
 | `events/errorCreate.js` | `error` | `on` | Logs client errors to the console and to a log channel |
 | `events/moderationScheduler.js` | `clientReady` | `once` | Starts the moderation scheduler (jail releases, temporary-ban expiries) |
 | `events/auditored/channelCreate.js` | `channelCreate` | `on` | Audit embed for new channels |
@@ -261,28 +261,31 @@ Every error is caught and logged.
 
 ## `youtubeVideos.js` (YouTube notifier)
 
-- Event: `ready`, registered once. Runs after login. No other listener depends on it.
+- Event: `ready`, registered once. Runs after login. No other listener depends on it. The poll logic is in
+  `services/youtubeNotifier.js`.
 - Config: `config.youtubeChannelId` (channel to watch) and `config.videosChannel`
-  (channel to announce in), both in `config.json`. The API key is read from
+  (channel to announce in), read on every poll. The API key is read from
   `process.env.YOUTUBE_API_KEY`, which comes from `.env`. It is not read from `config.json`.
-- Startup checks: if the videos channel is not cached, or the key is missing, logs an
-  error and does not poll.
-- Polling: calls `search.list` (part `snippet`, order `date`, type `video`,
-  `maxResults` 1) on the YouTube Data API v3. The first poll runs immediately, then
-  `setInterval` runs every 5 minutes. The interval is never cleared.
-- Deduplication: the video ID is compared with `lastVideoId`, which is kept in memory.
-  An embed is posted only when the ID changes.
-- Persistence: none. `lastVideoId` starts as `null`, so the first poll after every
-  restart announces the current latest video again.
-- Errors: the API's error message is logged (status and message). Network errors are
-  logged with the error message. The interval continues.
-- Quota: each poll calls `search.list`, which Google documents as 100 quota units per
-  call. At 5-minute intervals that is about 288 calls per day, or about 28,800 units.
-  The default daily quota for a project is 10,000 units, so the default quota runs out
-  after about 100 polls (roughly 8 hours) and later polls fail with HTTP 403
-  `quotaExceeded` until the daily reset. Needs runtime check: the project's actual quota
-  in the Google Cloud console (it may have been raised). `playlistItems.list` on the
-  channel's uploads playlist costs 1 unit per call and would fit easily.
+- Startup checks: if the videos channel is not cached, logs an error and keeps polling. If the key is
+  missing, logs an error and does not poll.
+- Polling: the first poll runs immediately, then `setInterval` runs every 5 minutes. A poll is skipped
+  without an API call while the videos channel or `youtubeChannelId` is missing, MongoDB is
+  disconnected, or the previous poll is still running.
+- API calls: `channels.list` (part `contentDetails`) gives the channel's uploads playlist, once per
+  channel per start. Each poll then calls `playlistItems.list` on that playlist (10 items), and the
+  results are sorted by `videoPublishedAt`.
+- Quota: both calls cost 1 unit, so about 288 units per day, against a default daily quota of 10,000.
+  The old `search.list` call cost 100 units per poll.
+- State: the last announced video and its publish time are stored in the `youtubestates` collection
+  (`models/youtubeStateSchema.js`, `_id` = YouTube channel ID) and kept in memory.
+- First poll of a channel (nothing stored): the newest video is recorded and **not** announced. This
+  also applies after `youtubeChannelId` changes to a channel never watched before.
+- Announcing: videos published after the stored one are posted oldest first, at most the 3 newest per
+  poll; older ones in a backlog are skipped.
+- A video is recorded only after its message was sent, so a failed send is retried on the next poll.
+  If the send works but the database write fails, the memory copy prevents a repeat until a restart.
+- Errors: the API's error message is logged (status and message). Other errors are logged with the
+  error message. The interval continues.
 
 ## `errorCreate.js` (client errors)
 
@@ -299,10 +302,6 @@ cached.
 
 These are also listed in the code comments where relevant. The last item records what was fixed.
 
-- `youtubeVideos.js`: the 5-minute interval may exceed the default daily YouTube quota,
-  and the first poll after every restart re-announces the latest video.
-- `youtubeVideos.js`: `lastVideoId` is set before the send, so a failed send is not
-  retried.
 - `guildMemberAdd.js`: the database read is not wrapped in try/catch (goes to the client
   `error` event). The send is not awaited but has a `.catch`.
 - `interactionCreate.js`: an unknown command gets no reply.
