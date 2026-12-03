@@ -55,7 +55,7 @@ npm start
 | Variable | What it is |
 |---|---|
 | `DISCORD_TOKEN` | The **test** bot's token |
-| `MONGO_URI` | MongoDB connection string |
+| `MONGO_URI` | MongoDB connection string. Use the database `/calzbot_test`; `/calzbot` is production (see [`docs/configuration.md`](docs/configuration.md#test-and-production-databases)) |
 | `YOUTUBE_API_KEY` | YouTube Data API key for upload announcements |
 | `MONGO_DNS_SERVERS` | *Optional.* DNS servers for the `mongodb+srv://` lookup, for networks where the router's DNS refuses SRV queries. See [`docs/configuration.md`](docs/configuration.md). |
 
