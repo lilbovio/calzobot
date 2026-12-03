@@ -21,6 +21,10 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ## [Unreleased]
 
+### Security
+
+- Local development now uses its own database, `calzbot_test`, so testing no longer writes into production data (F1, #67). Documented in `.env.example`, `dashboard/.env.example`, `docs/configuration.md` and `AGENTS.md`. Developers: change the database name in the `MONGO_URI` of your local `.env` and `dashboard/.env`; the host keeps `calzbot`.
+
 ### Added
 
 - `AGENTS.md` with the rules for AI coding agents (secrets, test vs production, workflow, conventions, architecture pointers), and `CLAUDE.md` importing it. The open items from `docs/known-issues.md` and the session follow-ups are now GitHub issues.

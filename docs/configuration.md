@@ -18,6 +18,24 @@ Never commit `.env` or any file that holds a token. `.gitignore` already lists `
 
 Check for these names: `grep -rn "process.env" --include=*.js .`. The first three are required. `MONGO_DNS_SERVERS` is optional. Those four are the only ones the code reads.
 
+### Test and production databases
+
+The test and production bots can use the same MongoDB cluster, but each needs its own database, named in the path of `MONGO_URI`:
+
+| Environment | Database | Set in |
+| --- | --- | --- |
+| Production (host) | `calzbot` | `.env` on the host |
+| Local / test | `calzbot_test` | `.env` and `dashboard/.env` on your machine |
+
+```dotenv
+MONGO_URI=mongodb+srv://<USER>:<PASSWORD>@<CLUSTER_HOST>/calzbot_test
+```
+
+- Some data is not separated by guild (for example the bot heartbeat in `botstatuses`, stored messages and dashboard sessions), so a shared database mixes test and production data.
+- Always name a database. Without one, MongoDB uses `test`.
+- A new database starts empty. The bot creates the collections as it needs them and imports the guild settings from your local `config.json` on the first start; economy, warns, jails, custom prefixes and welcome settings start from zero.
+- On a `mongodb://` (non-SRV) URI without `authSource`, the database in the path is also used to authenticate. Add `authSource=admin` (or the database that holds your user) to the query if the login fails after changing the name.
+
 ### `MONGO_DNS_SERVERS` (optional)
 
 Set it only when the MongoDB connection fails with `querySrv EREFUSED` (or `ETIMEOUT` / `ENOTFOUND`) on a `mongodb+srv://` URI. Example:

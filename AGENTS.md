@@ -25,7 +25,7 @@ Calzobot is a private Discord bot for a community of 10k+ members. Mistakes reac
 | Token | in your local `.env` | only on the host |
 
 - Develop and test only against the test bot and the test server.
-- **Known hazard:** the test and production bots currently share one MongoDB database (see the GitHub issues). Point your local `MONGO_URI` at a separate database (for example `/calzbot_test`) before testing anything that writes data.
+- **Separate databases:** production uses the database `calzbot`. The `MONGO_URI` in your local `.env` and `dashboard/.env` must name another one (`/calzbot_test`). Never run local code against `calzbot`.
 
 ## 3. Workflow for every change
 

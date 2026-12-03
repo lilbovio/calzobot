@@ -49,7 +49,7 @@ npm install
 cp .env.example .env        # on Windows: copy .env.example .env
 ```
 
-Fill in `.env` (see [Environment variables](#environment-variables)). Never commit it.
+Fill in `.env` (see [Environment variables](#environment-variables)). Never commit it. Its `MONGO_URI` must name the same database as your local bot, `calzbot_test`, never the production one (see [configuration.md](configuration.md#test-and-production-databases)).
 
 Run the backend and the frontend in two terminals:
 
