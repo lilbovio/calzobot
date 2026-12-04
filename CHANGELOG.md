@@ -23,7 +23,9 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ### Fixed
 
-- Automatic jail releases in `services/moderationScheduler.js` now stop retrying after 3 consecutive `roles.set` failures (`releaseFailed` on `Jail`) and post a one-time warning to `LOG_CHANNEL_ID` instead of retrying silently every minute forever (N2).
+- Automatic jail releases in `services/moderationScheduler.js` now stop retrying after Discord rejects `roles.set` 3 times, for example for missing permissions (`releaseFailed` on `Jail`), and post a one-time warning to `LOG_CHANNEL_ID` instead of retrying silently every minute forever (N2).
+- A Discord outage, rate limit or network error no longer counts toward that limit, so those jails are still released automatically once Discord answers again.
+- This changelog: removed two copies of the `/unlock` (M9) line that had been added to the 2026-09-27 and 2026-09-26 releases.
 
 - YouTube notifier: it now uses about 288 API quota units a day instead of 28,800, so it no longer stops with quota errors after some hours (H8, #17).
 - YouTube notifier: a restart no longer repeats the latest video, and an announcement that fails to send is retried (H9, #18). The last announced video is stored in the new `youtubestates` collection. The first start after this change records the newest video without announcing it, and after a long gap only the 3 newest videos are announced.
@@ -163,8 +165,6 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ### Fixed
 
-- `/unlock` now clears `SendMessages` (`null`, inherit) instead of setting an explicit allow (`true`), so it no longer opens channels that were closed at the category level (M9).
-
 - Audit log system.
 - YouTube API key handling.
 
@@ -175,8 +175,6 @@ Write each entry for a person on the team, not for git: say what changed for use
 ## 2026-09-26
 
 ### Fixed
-
-- `/unlock` now clears `SendMessages` (`null`, inherit) instead of setting an explicit allow (`true`), so it no longer opens channels that were closed at the category level (M9).
 
 - First round of fixes across the bot.
 

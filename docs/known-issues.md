@@ -287,7 +287,7 @@ Found while reviewing `fix/moderation-reliability`.
 
 ### N2. A failed role restore is retried forever, silently (Verified)
 
-**Status: fixed in `fix/jail-release-retry`** (`releaseAttempts` and `releaseFailed` on `Jail`: after 3 consecutive failed automatic release attempts, `releaseFailed` is set to `true`, automatic retries stop, and a one-time warning embed is posted to `LOG_CHANNEL_ID` so staff can fix permissions or run `/free`. Re-jailing resets both fields.)
+**Status: fixed in `fix/jail-release-retry`** (`releaseAttempts` and `releaseFailed` on `Jail`: after 3 automatic release attempts rejected by Discord (HTTP 4xx other than 429; since `fix/jail-release-outage` outages and network errors do not count), `releaseFailed` is set to `true`, automatic retries stop, and a one-time warning embed is posted to `LOG_CHANNEL_ID` so staff can fix permissions or run `/free`. Re-jailing resets both fields.)
 
 Found while reviewing `fix/moderation-reliability`.
 

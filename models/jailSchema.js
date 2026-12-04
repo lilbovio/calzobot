@@ -14,7 +14,7 @@
  * | liberacion     | Date     | yes      | -                     | Scheduled release time (Date.now() + duration).            |
  * | activo         | Boolean  | no       | true                  | Declared but NEVER read or written anywhere (unused).      |
  * | timesJailed    | Number   | no       | 1                     | Incremented on every re-jail while a record exists.        |
- * | releaseAttempts| Number   | no       | 0                     | Consecutive failed automatic release attempts.             |
+ * | releaseAttempts| Number   | no       | 0                     | Automatic releases Discord rejected (HTTP 4xx, not 429).   |
  * | releaseFailed  | Boolean  | no       | false                 | True once automatic release stops retrying after max tries.|
  *
  * Indexes: the default _id, plus an index on liberacion for the scheduler's "due" query. Lookups by
