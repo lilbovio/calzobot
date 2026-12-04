@@ -1,17 +1,18 @@
 /**
- * @file /lock - Blocks sending messages in the current channel for @everyone.
+ * @file /lock - Blocks sending messages in the current channel for the configured lock role (or @everyone).
  *
  * Usage: /lock (no options)
  * Permission: staff, meaning the owner or a member holding a role listed in config.MOD_ROLES (isStaff). Default member
  *             permission is Discord "Manage Channels".
  *
- * Behavior: sets a permission overwrite on this channel for the @everyone role (its ID equals the guild ID)
- *           with SendMessages = false. Nothing is stored in the database and nothing is logged.
- *           Roles with an explicit SendMessages allow overwrite on this channel (moderator roles included)
+ * Behavior: sets a permission overwrite on this channel for config.LOCK_ROLE_ID (falling back to @everyone, whose ID
+ *           equals the guild ID, when unset) with SendMessages = false. Nothing is stored in the database and nothing
+ *           is logged. Roles with an explicit SendMessages allow overwrite on this channel (moderator roles included)
  *           still talk: Discord applies role overwrites after the @everyone overwrite. Administrators too.
  */
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { isStaff } = require('../../utils/permissions');
+const config = require('../../config.json');
 
 module.exports = {
     /**
@@ -34,10 +35,11 @@ module.exports = {
         }
 
         /*
-         * Overwrite is per channel and persists until /unlock. edit() merges into the existing @everyone overwrite:
+         * Overwrite is per channel and persists until /unlock. edit() merges into the target role's overwrite:
          * only the previous SendMessages state is lost (not saved); the other bits are kept.
          */
-        await interaction.channel.permissionOverwrites.edit(interaction.guild.id, { SendMessages: false });
+        const targetId = config.LOCK_ROLE_ID || interaction.guild.id;
+        await interaction.channel.permissionOverwrites.edit(targetId, { SendMessages: false });
         await interaction.reply('🔒 Canal bloqueado.');
     }
 };
