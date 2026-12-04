@@ -14,6 +14,8 @@
  * | liberacion     | Date     | yes      | -                     | Scheduled release time (Date.now() + duration).            |
  * | activo         | Boolean  | no       | true                  | Declared but NEVER read or written anywhere (unused).      |
  * | timesJailed    | Number   | no       | 1                     | Incremented on every re-jail while a record exists.        |
+ * | releaseAttempts| Number   | no       | 0                     | Consecutive failed automatic release attempts.             |
+ * | releaseFailed  | Boolean  | no       | false                 | True once automatic release stops retrying after max tries.|
  *
  * Indexes: the default _id, plus an index on liberacion for the scheduler's "due" query. Lookups by
  * userId + guildId are not indexed (the collection is small).
@@ -28,7 +30,9 @@ const jailSchema = new mongoose.Schema({
     razon: { type: String, default: 'No especificada' },
     liberacion: { type: Date, required: true },
     activo: { type: Boolean, default: true },
-    timesJailed: { type: Number, default: 1 } // Nuevo campo para contar los jail
+    timesJailed: { type: Number, default: 1 },
+    releaseAttempts: { type: Number, default: 0 },
+    releaseFailed: { type: Boolean, default: false }
 });
 
 /* Queried every minute by services/moderationScheduler.js (liberacion <= now). */

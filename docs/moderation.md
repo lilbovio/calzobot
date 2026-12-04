@@ -237,7 +237,7 @@ Config keys used:
 
 `services/moderationScheduler.js` runs one pass when the bot is ready (`events/moderationScheduler.js`) and then every 60 seconds. A pass that is still running when the next tick comes is not overlapped; the tick is skipped. A tick is also skipped while MongoDB is disconnected (`mongoose.connection.readyState !== 1`): the scheduler logs `Planificador en pausa` once when it notices the outage and `Planificador reanudado` once when the database is back, and catches up on the next pass. Each pass:
 
-1. Finds every `Jail` with `liberacion <= now` and calls `releaseJail()` on it. `/free` calls the same function.
+1. Finds every `Jail` with `liberacion <= now` and `releaseFailed` not `true`, and calls `releaseJail()` on it. `/free` calls the same function.
 2. Finds every `TempBan` with `expiresAt <= now`, unbans the user, deletes the record and posts "Usuario Desbaneado" to `LOG_CHANNEL_ID`.
 
 Records whose guild is not in the client cache are skipped and retried on the next pass. Each record has its own try/catch, so one failure does not stop the others, and a failed record is kept for the next pass.
@@ -245,7 +245,7 @@ Records whose guild is not in the client cache are skipped and retried on the ne
 `releaseJail()`:
 
 1. Fetches the member from Discord (not only the cache). If Discord says Unknown Member (10007), the member left: the record is deleted and nothing else happens. Any other fetch error leaves the record for the next pass.
-2. Restores `rolesPrevios` with `roles.set`. Saved roles that were deleted, or that the bot cannot assign (managed roles, roles at or above the bot's highest role), are left out unless the member still has them. The jail role itself is never restored. If `roles.set` still fails (for example the bot cannot remove the jail role), the record is kept and the release is retried every minute.
+2. Restores `rolesPrevios` with `roles.set`. Saved roles that were deleted, or that the bot cannot assign (managed roles, roles at or above the bot's highest role), are left out unless the member still has them. The jail role itself is never restored. If `roles.set` still fails (for example the bot cannot remove the jail role), the record is kept and retried on the next pass; after 3 consecutive automatic failures, `releaseFailed` is set to `true` (stopping further automatic retries until `/free` or a re-jail) and a one-time warning embed is posted to `LOG_CHANNEL_ID`.
 3. Deletes the record only after the roles were restored.
 4. DMs the user (a closed DM is ignored) and posts a release embed to `LOG_CHANNEL_ID`.
 

@@ -152,12 +152,16 @@ module.exports = {
             const previo = {
                 liberacion: existingJail.liberacion,
                 razon: existingJail.razon,
-                timesJailed: existingJail.timesJailed
+                timesJailed: existingJail.timesJailed,
+                releaseAttempts: existingJail.releaseAttempts,
+                releaseFailed: existingJail.releaseFailed
             };
 
             existingJail.liberacion = liberacion;
             existingJail.razon = razon;
             existingJail.timesJailed += 1;
+            existingJail.releaseAttempts = 0;
+            existingJail.releaseFailed = false;
             await existingJail.save();
 
             /*
@@ -176,6 +180,8 @@ module.exports = {
                 existingJail.liberacion = previo.liberacion;
                 existingJail.razon = previo.razon;
                 existingJail.timesJailed = previo.timesJailed;
+                existingJail.releaseAttempts = previo.releaseAttempts;
+                existingJail.releaseFailed = previo.releaseFailed;
                 await existingJail.save().catch(console.error);
                 console.error('No se pudo asignar el rol de Jail:', err);
                 return interaction.reply({ content: '❌ No pude asignar el rol de Jail. Revisa que el rol del bot esté por encima del rol de jail.', ephemeral: true });

@@ -30,6 +30,9 @@ const config = require('../config.json');
 /* How often processDue() runs, in milliseconds. */
 const CHECK_INTERVAL_MS = 60 * 1000;
 
+/* Consecutive automatic release failures before stopping retries and notifying LOG_CHANNEL_ID. */
+const MAX_RELEASE_ATTEMPTS = 3;
+
 /* Discord error codes: 10007 = Unknown Member, 10026 = Unknown Ban (the user is not banned). */
 const UNKNOWN_MEMBER = 10007;
 const UNKNOWN_BAN = 10026;
@@ -107,6 +110,36 @@ function databaseIsUp() {
 }
 
 /**
+ * Records a failed automatic release attempt and, once MAX_RELEASE_ATTEMPTS is reached, stops further
+ * automatic retries and posts a one-time notice to LOG_CHANNEL_ID so staff can fix permissions or run /free.
+ * @param {import('discord.js').Guild} guild Guild that holds the jail.
+ * @param {{ _id: *, userId: string }} record Jail record that failed to release.
+ * @returns {Promise<void>}
+ */
+async function recordFailedRelease(guild, record) {
+    const updated = await Jail.findByIdAndUpdate(
+        record._id,
+        { $inc: { releaseAttempts: 1 } },
+        { new: true }
+    );
+    if (!updated || updated.releaseFailed || updated.releaseAttempts < MAX_RELEASE_ATTEMPTS) return;
+
+    await Jail.updateOne({ _id: record._id }, { $set: { releaseFailed: true } });
+
+    const logChannel = guild.channels.cache.get(config.LOG_CHANNEL_ID);
+    if (!logChannel) return;
+
+    const warnEmbed = new EmbedBuilder()
+        .setColor(0xffa500)
+        .setTitle('⚠️ Liberación automática de Jail fallida')
+        .setDescription(
+            `No se pudieron restaurar los roles de <@${record.userId}> tras ${MAX_RELEASE_ATTEMPTS} intentos.\n` +
+            'Revisa la jerarquía de roles o los permisos del bot y usa `/free` manualmente.'
+        );
+    await logChannel.send({ embeds: [warnEmbed], allowedMentions: { parse: [] } }).catch(console.error);
+}
+
+/**
  * Releases one jailed member: restores the roles saved in record.rolesPrevios, deletes the Jail record,
  * DMs the member and posts a release embed to LOG_CHANNEL_ID.
  *
@@ -160,6 +193,9 @@ async function releaseJail(guild, record, { reason = 'automatic' } = {}) {
             await member.roles.set(roles);
         } catch (err) {
             console.error(`No se pudieron restaurar los roles de ${record.userId} en ${guild.id}:`, err);
+            if (reason === 'automatic') {
+                await recordFailedRelease(guild, record).catch(console.error);
+            }
             return 'failed';
         }
 
@@ -200,7 +236,7 @@ async function releaseJail(guild, record, { reason = 'automatic' } = {}) {
  * @returns {Promise<void>} Resolves when every due record has been handled. Only the initial database query can reject.
  */
 async function processDue(client) {
-    const dueJails = await Jail.find({ liberacion: { $lte: new Date() } });
+    const dueJails = await Jail.find({ liberacion: { $lte: new Date() }, releaseFailed: { $ne: true } });
     for (const record of dueJails) {
         try {
             const guild = client.guilds.cache.get(record.guildId);

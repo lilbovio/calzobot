@@ -23,6 +23,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ### Fixed
 
+- Automatic jail releases in `services/moderationScheduler.js` now stop retrying after 3 consecutive `roles.set` failures (`releaseFailed` on `Jail`) and post a one-time warning to `LOG_CHANNEL_ID` instead of retrying silently every minute forever (N2).
+
 - YouTube notifier: it now uses about 288 API quota units a day instead of 28,800, so it no longer stops with quota errors after some hours (H8, #17).
 - YouTube notifier: a restart no longer repeats the latest video, and an announcement that fails to send is retried (H9, #18). The last announced video is stored in the new `youtubestates` collection. The first start after this change records the newest video without announcing it, and after a long gap only the 3 newest videos are announced.
 
