@@ -30,7 +30,7 @@ const config = require('../config.json');
 /* How often processDue() runs, in milliseconds. */
 const CHECK_INTERVAL_MS = 60 * 1000;
 
-/* Consecutive automatic release failures before stopping retries and notifying LOG_CHANNEL_ID. */
+/* Rejected automatic releases (see isRejectedByDiscord) before stopping retries and notifying LOG_CHANNEL_ID. */
 const MAX_RELEASE_ATTEMPTS = 3;
 
 /* Discord error codes: 10007 = Unknown Member, 10026 = Unknown Ban (the user is not banned). */
@@ -110,7 +110,18 @@ function databaseIsUp() {
 }
 
 /**
- * Records a failed automatic release attempt and, once MAX_RELEASE_ATTEMPTS is reached, stops further
+ * Tells whether Discord refused a request, as opposed to the request not getting through. Only a refusal counts
+ * toward MAX_RELEASE_ATTEMPTS: an outage (5xx), a rate limit (429) or a network error (no HTTP status) passes
+ * on its own, so the release keeps being retried.
+ * @param {*} err Error thrown by a discord.js call.
+ * @returns {boolean} true for an HTTP 4xx answer other than 429, such as Missing Permissions (403).
+ */
+function isRejectedByDiscord(err) {
+    return err?.status >= 400 && err.status < 500 && err.status !== 429;
+}
+
+/**
+ * Records a rejected automatic release attempt and, once MAX_RELEASE_ATTEMPTS is reached, stops further
  * automatic retries and posts a one-time notice to LOG_CHANNEL_ID so staff can fix permissions or run /free.
  * @param {import('discord.js').Guild} guild Guild that holds the jail.
  * @param {{ _id: *, userId: string }} record Jail record that failed to release.
@@ -193,7 +204,7 @@ async function releaseJail(guild, record, { reason = 'automatic' } = {}) {
             await member.roles.set(roles);
         } catch (err) {
             console.error(`No se pudieron restaurar los roles de ${record.userId} en ${guild.id}:`, err);
-            if (reason === 'automatic') {
+            if (reason === 'automatic' && isRejectedByDiscord(err)) {
                 await recordFailedRelease(guild, record).catch(console.error);
             }
             return 'failed';
