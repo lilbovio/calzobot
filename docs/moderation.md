@@ -44,8 +44,8 @@ Two permission models coexist:
 | `/warn` | `/warn usuario razon` | Staff (`isStaff`) + hierarchy check | Records a warning, posts it in the channel, DMs the user. |
 | `/seewarns` | `/seewarns usuario` | Staff (`isStaff`) | Lists all warnings for a user (public embed). |
 | `/removewarn` | `/removewarn usuario numero` | Staff (`isStaff`) | Deletes the warning at position `numero` (1-based). |
-| `/lock` | `/lock` | Discord *Manage Channels* + staff | Denies `SendMessages` for `@everyone` in the current channel. |
-| `/unlock` | `/unlock` | Discord *Manage Channels* + staff | Allows `SendMessages` for `@everyone` in the current channel. |
+| `/lock` | `/lock` | Discord *Manage Channels* + staff | Denies `SendMessages` for `config.LOCK_ROLE_ID` (or `@everyone`) in the current channel. |
+| `/unlock` | `/unlock` | Discord *Manage Channels* + staff | Clears `SendMessages` (`null`, inherit) for `config.LOCK_ROLE_ID` (or `@everyone`) in the current channel. |
 | `/setprefix` | `/setprefix prefijo` | Staff (`OWNER_ID` or MOD_ROLES) | Sets a per-guild text-command prefix (1-5 characters). |
 
 "Discord *X*" means the builder sets `setDefaultMemberPermissions(X)`. Server admins can override default permissions in the Discord integration settings, so the default is not a hard guarantee.
@@ -183,11 +183,11 @@ Two permission models coexist:
 - **Usage:** `/lock` and `/unlock` (no options).
 - **Permission:** Discord *Manage Channels* (default permission) and staff (`isStaff`, in code).
 - **Behavior:**
-  - `/lock` sets `permissionOverwrites.edit(guild.id, { SendMessages: false })`: denies sending for `@everyone` in the current channel.
-  - `/unlock` sets `{ SendMessages: true }`: an explicit allow for `@everyone`.
+  - `/lock` sets `permissionOverwrites.edit(targetId, { SendMessages: false })` where `targetId = config.LOCK_ROLE_ID || guild.id`: denies sending for the configured lock role (or `@everyone`) in the current channel.
+  - `/unlock` sets `{ SendMessages: null }` on `targetId`: clears the channel-level `SendMessages` bit so it inherits from the category/server instead of forcing an explicit allow.
 - **DB effects:** none. Discord overwrites are the only state.
 - **Logging:** none.
-- **Caveats:** the previous overwrite is not saved, so `/unlock` can open a channel that was closed for other reasons. Both commands fail in threads and when the bot lacks permissions (not caught).
+- **Caveats:** the previous channel-level overwrite is not saved, so `/unlock` resets `SendMessages` to inherit rather than restoring a manual channel-level deny. Both commands fail in threads and when the bot lacks permissions (not caught).
 - **Example:** `/lock`, then `/unlock` later.
 
 ### 3.11 `/setprefix`
@@ -301,9 +301,9 @@ On `guildMemberAdd` the bot looks up the member's `Jail` record in that guild. I
 
 ## 7. Lock and unlock details
 
-- Target: `@everyone`, identified by the guild ID.
+- Target: `config.LOCK_ROLE_ID` when configured, falling back to `@everyone` (the guild ID). *(Future dashboard proposal: make `LOCK_ROLE_ID` editable in `guildsettings` and the web dashboard.)*
 - Scope: the channel where the command runs.
-- `/lock` denies `SendMessages`. `/unlock` explicitly allows it.
+- `/lock` denies `SendMessages`. `/unlock` sets `SendMessages: null` (inherit).
 - Effect on members with other overwrites (verified against Discord's permission order, as implemented in discord.js `GuildChannel.memberPermissions`): base role permissions, then the `@everyone` overwrite, then the union of all role overwrites (denies removed, then allows added), then the member overwrite. A role overwrite that explicitly **allows** `SendMessages` therefore beats the `@everyone` deny. So:
   - a moderator role with an explicit `SendMessages` allow on the channel (or its synced category) **can still talk** in a locked channel;
   - a moderator role with no overwrite on the channel **cannot** talk, unless the member has `Administrator` or is the guild owner;
@@ -468,7 +468,7 @@ Line numbers refer to the files before the explanatory comments were added. Item
 11. `commands/moderation/seewarns.js` (lines 36-41) and `jailhistory.js` (line 34): more than 25 fields exceeds the Discord embed limit and fails.
 12. `commands/moderation/seewarns.js` (line 38): the `'Desconocido'` fallback produces an invalid mention, because `moderatorId` is required.
 13. `commands/moderation/removewarn.js` and `seewarns.js` (unsorted `find`): warn numbering depends on natural MongoDB order and changes after deletion.
-14. `commands/moderation/unlock.js` (line 15): `SendMessages: true` opens the channel even if it was closed for other reasons.
+14. `commands/moderation/unlock.js`: fixed in `fix/unlock-inherit` (`SendMessages: null` instead of `true`).
 15. `commands/moderation/ban.js` (line 2): `ms` is required but is not declared in `package.json`; it resolves to the hoisted `ms@2.1.3` that `mongoose` and `debug` depend on (verified in `package-lock.json`).
 16. `commands/moderation/ban.js` (line 31) and `kick.js` (line 25): use Discord permissions only, while most other moderation commands use `MOD_ROLES`. Inconsistent policy.
 17. `commands/moderation/warn.js` (line 25) and `removewarn.js` (line 23): denial replies are not ephemeral. `warn.js` has no default member permission, so it is visible to everyone. **Denials fixed in `fix/permissions`** (now ephemeral).

@@ -75,6 +75,7 @@ YOUTUBE_API_KEY=<YOUTUBE_API_KEY>
 | `AUDITORY_CHANNEL_ID` | snowflake | `utils/auditHelper.js`, `events/auditored/*.js` (ignores its own channel) | Channel where audit-log embeds are sent. Stored in MongoDB after the first start; changed by `/set_auditory_channel` (effective at once). |
 | `REPORT_CHANNEL_ID` | snowflake | `commands/utility/report.js` | Channel where `/report` posts reports (fetched, so it need not be cached). If it is missing or cannot be fetched, `/report` replies with an ephemeral error and sends nothing. Set it in the production `config.json`. |
 | `JAIL_ROLE_ID` | snowflake | `commands/moderation/jail.js` | Role given to jailed members. |
+| `LOCK_ROLE_ID` | snowflake | `commands/moderation/lock.js`, `commands/moderation/unlock.js` | Optional. Role targeted by `/lock` and `/unlock`. Falls back to `@everyone` (`guild.id`) when unset. *(Future dashboard proposal: move into `guildsettings` so admins can configure it from the dashboard.)* |
 | `MOD_ROLES` | snowflake[] | `utils/permissions.js`, moderation commands, `commands/utility/say.js`, `commands/utility/report.js` (roles pinged for each report), `events/buttonInteraction.js`, `events/selectMenuInteraction.js` | Roles that count as staff. |
 | `youtubeChannelId` | string | `services/youtubeNotifier.js` | YouTube channel ID to watch for new uploads. |
 | `videosChannel` | snowflake | `services/youtubeNotifier.js`, `events/youtubeVideos.js` | Discord channel where new-video announcements are posted. |

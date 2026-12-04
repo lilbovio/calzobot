@@ -233,6 +233,8 @@ Severity:
 
 ### M9. `/unlock` opens channels that were never open (Verified)
 
+**Status: fixed in `fix/unlock-inherit`** (`/unlock` now sets `SendMessages: null` so the target role inherits from the category/server instead of forcing an explicit allow, and both `/lock` and `/unlock` target `config.LOCK_ROLE_ID` with `@everyone` fallback. `/lock` still only targets that single role; roles with their own explicit `SendMessages: true` channel overwrite can still talk. Future dashboard proposal: expose `LOCK_ROLE_ID` in `guildsettings` and the web dashboard.)
+
 - **Where:** `commands/moderation/unlock.js:37`.
 - **What goes wrong:** sets an explicit `SendMessages: true` on `@everyone`, which overrides category-level denies (for example in a read-only announcements channel). `/lock` does not save the previous state. Also, `/lock` does not silence roles that have their own `SendMessages` allow overwrite.
 - **Fix:** on unlock, set `SendMessages: null` (inherit) or restore a state saved by `/lock`.

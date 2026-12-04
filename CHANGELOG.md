@@ -54,6 +54,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ### Changed
 
+- `/lock` and `/unlock` now target `config.LOCK_ROLE_ID` when set, falling back to `@everyone` (`guild.id`). *(Future proposal: expose `LOCK_ROLE_ID` in `guildsettings` and the web dashboard.)*
+
 - The `unhandledRejection` logger moved from `index.js` to `services/errorReporter.js` (installed by `index.js`); the bot still keeps running after an unhandled rejection. An uncaught exception is now reported and the bot exits with code 1 after at most 3 seconds, as before. The dashboard's handlers moved to `dashboard/server/errorReporter.js` the same way.
 - `/set_auditory_channel` and `/set_tickets_config` save to MongoDB instead of `config.json`. `config.json` is no longer written at runtime. While MongoDB is down they answer at once with an error instead of timing out.
 - `/jail` refuses with an error when no jail role is configured, and the YouTube notifier reads its channels on every poll (a channel set later starts working without a restart; nothing is queried while either is unset).
@@ -79,6 +81,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 - Prefix commands now validate options like slash commands do (`utils/interactionCompat.js`, N1): integer and number options with choices accept only those choices (by value or by name; the error lists `name (value)`), string options enforce `min_length` / `max_length` (also when the last option takes the rest of the message), numbers must be plain decimals (`0x10`, `1e3` are rejected), and an empty numeric value such as `monto:` counts as missing instead of `0`.
 
 ### Fixed
+
+- `/unlock` now clears `SendMessages` (`null`, inherit) instead of setting an explicit allow (`true`), so it no longer opens channels that were closed at the category level (M9).
 
 - Re-jailing someone who is already jailed keeps their original saved roles and only updates the release time and reason. If staff had given the roles back by hand, the jail roles are applied again. Before, the original roles were lost and the old timer released the user early (C3).
 - Jail releases and temporary bans are no longer lost on restart, and durations over about 24.8 days no longer end immediately (C4, C5).
@@ -157,6 +161,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 
 ### Fixed
 
+- `/unlock` now clears `SendMessages` (`null`, inherit) instead of setting an explicit allow (`true`), so it no longer opens channels that were closed at the category level (M9).
+
 - Audit log system.
 - YouTube API key handling.
 
@@ -167,6 +173,8 @@ Write each entry for a person on the team, not for git: say what changed for use
 ## 2026-09-26
 
 ### Fixed
+
+- `/unlock` now clears `SendMessages` (`null`, inherit) instead of setting an explicit allow (`true`), so it no longer opens channels that were closed at the category level (M9).
 
 - First round of fixes across the bot.
 
